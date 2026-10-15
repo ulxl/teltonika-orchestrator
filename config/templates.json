@@ -4,24 +4,8 @@
     {
       "name": "Default",
       "passwords": [
-        "example-password-a",
-        "example-password-a!",
         "example-password-b!",
         "example-password-b"
-      ]
-    },
-    {
-      "name": "MTM",
-      "passwords": [
-        "example-password-a",
-        "example-password-a!"
-      ]
-    },
-    {
-      "name": "Admin",
-      "passwords": [
-        "example-password-b",
-        "example-password-b!"
       ]
     }
   ],
@@ -29,12 +13,15 @@
     "example-password-b!",
     "example-password-b"
   ],
-  "results_dir": "D:\\Automation\\Teltonika\\rust-app\\results",
-  "workspace_dir": "D:\\Automation\\Teltonika\\rust-app",
+  "results_dir": "results",
+  "workspace_dir": "",
   "theme": "system",
   "font_size": "normal",
   "font_family": "geist",
   "default_workers": 5,
+  "default_router_port": 443,
+  "default_ap_port": 443,
+  "default_ssh_port": 22,
   "is_first_run": false,
   "suggested_workspace_dir": ""
 }
