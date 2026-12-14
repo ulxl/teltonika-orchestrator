@@ -27,19 +27,21 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 
 ### 1. General Fleet Automation
 - **Data Extraction**: Pulls hardware identifiers, firmware versions, serial numbers, MAC addresses, and cellular parameters (IMEI, ICCID, IMSI, Operator, RSSI, RSRP, RSRQ, SINR).
-- **Password Standardization**: Validates and updates device administrative passwords across fleets. Supports multiple comma-separated standard passwords directly with secure dot-masking and visibility eye toggles.
-- **Backup & Restore**: Automatically downloads configuration archives (`.tar.gz`) or batch-deploys backup configuration packages.
-- **Firmware Upgrades**: Transfers firmware files over SCP/SSH and executes upgrade sequences with automated reboot tracking.
-- **Single-Click Reboot**: Instantly dispatches reboot signals to individual devices or batch selections with confirmation safeguard.
+- **Password Standardization**: Validates and updates device administrative passwords across fleets with safe shell escaping and configured SSH port fallbacks. Supports multiple comma-separated standard passwords with dot-masking and visibility eye toggles.
+- **Backup & Restore**: Automatically downloads validated gzip configuration archives (`.tar.gz`) or batch-deploys backup configuration packages.
+- **Firmware Upgrades**: Transfers firmware files over SSH and executes upgrade sequences with automated reboot tracking and structured Excel reporting.
+- **Single-Click Reboot**: Instantly dispatches reboot signals to individual devices with confirmation safeguard and strict AP port protection.
 
 ### 2. Access Point (AP) Operations
-- **Wi-Fi Credential Audit**: Pulls SSIDs, radio configurations, and pre-shared keys across dual-band and multi-interface setups.
+- **Strict Port Isolation**: AP operations and port `6443` targets stay strictly on `6443` without falling back to router port `8443`.
+- **Dual-Protocol Wi-Fi Audit**: Pulls SSIDs, firmware/serial/MAC info, and pre-shared keys over both RutOS REST API and UBUS JSON-RPC.
 - **MAC Whitelist Extraction**: Displays active whitelist filtering rules per radio with deduplication.
 - **Safe Non-Destructive MAC Insertion**: Safely appends new MAC addresses to access point whitelists without overwriting existing permitted clients.
 
-### 3. Multi-Port Bundle Diagnostics
-- **Batch Port Scanning**: Validates device responsiveness across multiple port mappings.
+### 3. Multi-Port Bundle Diagnostics & RMS Export
+- **Batch Port Scanning**: Validates device responsiveness across multiple port mappings (`6443`, `8443`, `9443`).
 - **RMS Reconnection Trigger**: Forces device re-registration with the Remote Management System (RMS).
+- **RMS Bulk Import CSV Export**: Exports results directly in Teltonika RMS CSV format (`mac,serial,name,password_confirmation`) with colon-formatted MAC addresses (`AA:BB:CC:DD:EE:FF`) and port-based naming (`xxx-Modem`, `xxx-Backup`, `xxx-AP`).
 
 ### 4. User Experience & Desktop Features
 - **In-App Auto-Updates**: One-click update check and in-place executable replacement directly from GitHub Releases with auto-dismissing status banners.
@@ -47,8 +49,20 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 - **Clean Workspace Architecture**: Default setup wizard storing configuration, results, logs, and backups inside `Documents/teltonika-orchestrator`.
 - **Streamlined Dialog Modals**: Uniform dialog footers with consolidated actions and no redundant close buttons.
 - **Dark & Light Mode**: Automatic system preference detection with manual toggle.
-- **Real-Time Terminal Console**: Live streaming event logs with tag filtering (All, Info, Success, Warning, Error) and full-text search.
+- **Real-Time Terminal Console**: Live JSON-backed SSE streaming event logs with automatic password masking, tag filtering (All, Info, Success, Error), and full-text search.
 - **Interactive Data Table**: Drag-to-resize columns, status pill badges, and one-click clipboard copying.
+
+---
+
+## What's New in v1.3.1
+
+- **Strict AP Port `6443`**: Prevented AP checks and port `6443` reboot requests from falling back to `443` / `8443` / `80` when an AP is slow or unreachable.
+- **REST API Support for AP Extraction**: Fixed `extract_data_ap` so SSIDs and keys are properly fetched on REST-authenticated APs (not just UBUS).
+- **Accurate Failure Reporting**: Eliminated false-positive `Success` statuses in `check_wifi`, `add_mac`, `clear_arp`, and `reboot`.
+- **Backup Integrity Validation**: Enforced gzip magic-byte validation (`0x1f 0x8b`) across all backup download paths so error pages are never saved as `.tar.gz`.
+- **JSON SSE Result Transport**: Replaced `|`-delimited `RESULT:` events with JSON serialization so special characters in SSIDs/passwords never corrupt table columns.
+- **Teltonika RMS Bulk Import CSV**: Updated **Export for RMS** to match `mac,serial,name,password_confirmation` with `AA:BB:CC:DD:EE:FF` MAC formatting and `xxx-Modem` / `xxx-Backup` / `xxx-AP` naming.
+- **SSH Port & Quoting Fixes**: Respected configured SSH port in `standardize` / `backup_config` / `restore_config` fallbacks, added POSIX single-quote escaping for passwords, fixed `update_firmware` Excel headers, and masked passwords in console logs.
 
 ---
 
