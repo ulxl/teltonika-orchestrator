@@ -39,15 +39,15 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 - **Single-Click Reboot**: Instantly dispatches reboot signals to individual devices with confirmation safeguard and strict AP port protection.
 
 ### 2. Access Point (AP) Operations
-- **Strict Port Isolation**: AP operations and port `6443` targets stay strictly on `6443` without falling back to router port `8443`.
+- **Strict Port Isolation**: AP operations stay strictly on the configured AP port without falling back to router ports.
 - **Dual-Protocol Wi-Fi Audit**: Pulls SSIDs, firmware/serial/MAC info, and pre-shared keys over both RutOS REST API and UBUS JSON-RPC.
 - **MAC Whitelist Extraction**: Displays active whitelist filtering rules per radio with deduplication.
 - **Safe Non-Destructive MAC Insertion**: Safely appends new MAC addresses to access point whitelists without overwriting existing permitted clients.
 
 ### 3. Multi-Port Bundle Diagnostics & RMS Export
-- **Batch Port Scanning**: Validates device responsiveness across multiple port mappings (`6443`, `8443`, `9443`).
+- **Batch Port Scanning**: Validates device responsiveness across multiple mapped ports in a single run.
 - **RMS Reconnection Trigger**: Forces device re-registration with the Remote Management System (RMS).
-- **RMS Bulk Import CSV Export**: Exports results directly in Teltonika RMS CSV format (`mac,serial,name,password_confirmation`) with colon-formatted MAC addresses (`AA:BB:CC:DD:EE:FF`) and port-based naming (`xxx-Modem`, `xxx-Backup`, `xxx-AP`).
+- **RMS Bulk Import CSV Export**: Exports results directly in Teltonika RMS CSV format (`mac,serial,name,password_confirmation`) with colon-formatted MAC addresses (`AA:BB:CC:DD:EE:FF`) and role-based device naming.
 
 ### 4. User Experience & Desktop Features
 - **In-App Auto-Updates**: One-click update check and in-place executable replacement directly from GitHub Releases with auto-dismissing status banners.
@@ -62,12 +62,12 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 
 ## What's New in v1.3.1
 
-- **Strict AP Port `6443`**: Prevented AP checks and port `6443` reboot requests from falling back to `443` / `8443` / `80` when an AP is slow or unreachable.
+- **Strict AP Port Targeting**: Prevented AP checks and AP reboot requests from falling back to router/default HTTP(S) ports when an AP is slow or unreachable.
 - **REST API Support for AP Extraction**: Fixed `extract_data_ap` so SSIDs and keys are properly fetched on REST-authenticated APs (not just UBUS).
 - **Accurate Failure Reporting**: Eliminated false-positive `Success` statuses in `check_wifi`, `add_mac`, `clear_arp`, and `reboot`.
 - **Backup Integrity Validation**: Enforced gzip magic-byte validation (`0x1f 0x8b`) across all backup download paths so error pages are never saved as `.tar.gz`.
 - **JSON SSE Result Transport**: Replaced `|`-delimited `RESULT:` events with JSON serialization so special characters in SSIDs/passwords never corrupt table columns.
-- **Teltonika RMS Bulk Import CSV**: Updated **Export for RMS** to match `mac,serial,name,password_confirmation` with `AA:BB:CC:DD:EE:FF` MAC formatting and `xxx-Modem` / `xxx-Backup` / `xxx-AP` naming.
+- **Teltonika RMS Bulk Import CSV**: Updated **Export for RMS** to match `mac,serial,name,password_confirmation` with `AA:BB:CC:DD:EE:FF` MAC formatting and role-based naming.
 - **SSH Port & Quoting Fixes**: Respected configured SSH port in `standardize` / `backup_config` / `restore_config` fallbacks, added POSIX single-quote escaping for passwords, fixed `update_firmware` Excel headers, and masked passwords in console logs.
 
 ---
