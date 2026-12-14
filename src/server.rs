@@ -245,6 +245,7 @@ async fn start_job(
         mac_addresses,
         username,
         port,
+        ssh_port: if cfg.default_ssh_port == 0 { 22 } else { cfg.default_ssh_port },
         workers,
         firmware_path: firmware_path_opt,
         backup_file_path: backup_path_opt,

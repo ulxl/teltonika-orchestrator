@@ -35,16 +35,33 @@ pub struct JobParams {
     pub mac_addresses: Vec<String>,
     pub username: String,
     pub port: String,
+    pub ssh_port: u16,
     pub workers: usize,
     pub firmware_path: Option<String>,
     pub backup_file_path: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct DeviceRecord {
     pub ip: String,
     pub status: String,
     pub details: Vec<String>,
+}
+
+fn is_valid_gzip(bytes: &[u8]) -> bool {
+    bytes.len() >= 18 && bytes.starts_with(&[0x1f, 0x8b])
+}
+
+fn shell_escape_single_quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn mask_password(pwd: &str) -> &'static str {
+    if pwd.is_empty() {
+        "(empty)"
+    } else {
+        "********"
+    }
 }
 
 pub fn create_http_client() -> Client {
@@ -119,7 +136,7 @@ pub async fn try_login(
     let rest_login_url = format!("{}/api/login", base_url);
     let payload = json!({ "username": username, "password": password });
 
-    let _ = tx.send(format!("[DEBUG] {} Testing REST API login with password '{}'...", display_name, password));
+    let _ = tx.send(format!("[DEBUG] {} Testing REST API login with candidate password ({})...", display_name, mask_password(password)));
 
     if let Ok(res) = client.post(&rest_login_url).json(&payload).send().await {
         let code = res.status().as_u16();
@@ -154,7 +171,7 @@ pub async fn try_login(
         }
     }
 
-    let _ = tx.send(format!("[DEBUG] {} Trying UBUS JSON-RPC login with password '{}'...", display_name, password));
+    let _ = tx.send(format!("[DEBUG] {} Trying UBUS JSON-RPC login with candidate password ({})...", display_name, mask_password(password)));
     let ubus_url = format!("{}/ubus", base_url);
     let ubus_payload = json!({
         "jsonrpc": "2.0",
@@ -193,6 +210,52 @@ pub fn deduplicate_macs(macs: &[String]) -> String {
     } else {
         unique_macs.join("\n")
     }
+}
+
+pub async fn extract_rest_wifi(client: &Client, api_url: &str, token: &str) -> Result<(Vec<String>, String), String> {
+    let wifi_url = format!("{}/wireless/interfaces/config", api_url);
+    let res = client
+        .get(&wifi_url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| format!("REST Wi-Fi request failed: {}", e))?;
+
+    if !res.status().is_success() {
+        return Err(format!("REST Wi-Fi HTTP {}", res.status().as_u16()));
+    }
+
+    let val = res
+        .json::<Value>()
+        .await
+        .map_err(|e| format!("Invalid REST Wi-Fi JSON: {}", e))?;
+
+    let mut ssids = Vec::new();
+    let mut macs = Vec::new();
+    if let Some(interfaces) = val.get("data").and_then(|v| v.as_array()) {
+        for iface in interfaces {
+            let s = iface.get("ssid").and_then(|v| v.as_str()).unwrap_or("N/A");
+            let k = iface.get("key").and_then(|v| v.as_str()).unwrap_or("N/A");
+            ssids.push(s.to_string());
+            ssids.push(k.to_string());
+            if let Some(maclist_val) = iface.get("maclist") {
+                if let Some(mac_arr) = maclist_val.as_array() {
+                    for m in mac_arr {
+                        if let Some(m_str) = m.as_str() {
+                            macs.push(m_str.to_string());
+                        }
+                    }
+                } else if let Some(s) = maclist_val.as_str() {
+                    for item in s.split(|c| c == ' ' || c == ',' || c == '\n' || c == ';') {
+                        if !item.trim().is_empty() {
+                            macs.push(item.trim().to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok((ssids, deduplicate_macs(&macs)))
 }
 
 pub async fn extract_ubus_wifi(client: &Client, base_url: &str, token: &str) -> (Vec<String>, String) {
@@ -337,7 +400,7 @@ async fn execute_update_firmware(
         if !is_running.load(Ordering::Relaxed) {
             break;
         }
-        let _ = tx.send(format!("[DEBUG] {} Testing SSH password: '{}' on port {}...", target_item, pwd, port_num));
+        let _ = tx.send(format!("[DEBUG] {} Testing SSH candidate password ({}) on port {}...", target_item, mask_password(pwd), port_num));
         let connect_fut = russh::client::connect(ssh_config.clone(), (host.as_str(), port_num), SshClientHandler);
         match tokio::time::timeout(Duration::from_secs(12), connect_fut).await {
             Ok(Ok(mut handle)) => {
@@ -346,7 +409,7 @@ async fn execute_update_firmware(
                     Ok(Ok(true)) => {
                         found_password = Some(pwd.clone());
                         session_opt = Some(handle);
-                        let _ = tx.send(format!("[SUCCESS] {} SSH authentication successful with password '{}'.", target_item, pwd));
+                        let _ = tx.send(format!("[SUCCESS] {} SSH authentication successful.", target_item));
                         break;
                     }
                     _ => {}
@@ -559,8 +622,17 @@ pub async fn execute_device_task(
         (target_item.clone(), None)
     };
 
-    let port_to_use = explicit_port.unwrap_or_else(|| params.port.clone());
-    let port_num = port_to_use.parse::<u16>().unwrap_or(443);
+    let is_ap = params.device_type == "ap"
+        || matches!(params.mode.as_str(), "check_wifi" | "add_mac" | "extract_data_ap");
+
+    let port_to_use = explicit_port.unwrap_or_else(|| {
+        if is_ap && params.port.trim().is_empty() {
+            "6443".to_string()
+        } else {
+            params.port.clone()
+        }
+    });
+    let port_num = port_to_use.parse::<u16>().unwrap_or(if is_ap { 6443 } else { 443 });
     let mut base_url = format!("https://{}:{}", host, port_to_use);
 
     let is_bundle = params.mode == "bundle_check" || params.mode == "reconnect_rms_bundle";
@@ -586,7 +658,7 @@ pub async fn execute_device_task(
     }
 
     let mut port_active = is_port_open(&host, port_num, 1000).await;
-    if !port_active && !is_bundle {
+    if !port_active && !is_bundle && !is_ap && port_num != 6443 {
         if is_port_open(&host, 443, 500).await {
             base_url = format!("https://{}:443", host);
             port_active = true;
@@ -643,7 +715,7 @@ pub async fn execute_device_task(
     let mode = params.mode.as_str();
 
     if mode == "verify" {
-        let _ = tx.send(format!("[SUCCESS] {} Password verified: '{}'.", target_item, active_pwd));
+        let _ = tx.send(format!("[SUCCESS] {} Password verified ({}).", target_item, mask_password(&active_pwd)));
         return DeviceRecord {
             ip: target_item,
             status: "Success".to_string(),
@@ -659,7 +731,7 @@ pub async fn execute_device_task(
         };
 
         if params.standard_passwords.contains(&active_pwd) {
-            let _ = tx.send(format!("[SUCCESS] {} Password is already standard ('{}').", target_item, active_pwd));
+            let _ = tx.send(format!("[SUCCESS] {} Password is already standard.", target_item));
             return DeviceRecord {
                 ip: target_item,
                 status: "Success".to_string(),
@@ -667,7 +739,7 @@ pub async fn execute_device_task(
             };
         }
 
-        let _ = tx.send(format!("[INFO] {} Standardizing password to '{}'...", target_item, target_standard_pwd));
+        let _ = tx.send(format!("[INFO] {} Standardizing password...", target_item));
 
         let mut user_id = params.username.clone();
         if !is_ubus && !api_url.is_empty() {
@@ -710,7 +782,9 @@ pub async fn execute_device_task(
         }
 
         if !changed && is_ubus {
-            let ubus_cmd = format!("(echo '{}'; sleep 1; echo '{}') | passwd {}", target_standard_pwd, target_standard_pwd, params.username);
+            let escaped_pwd = shell_escape_single_quoted(&target_standard_pwd);
+            let escaped_user = shell_escape_single_quoted(&params.username);
+            let ubus_cmd = format!("(printf '%s\\n' {0}; sleep 1; printf '%s\\n' {0}) | passwd {1}", escaped_pwd, escaped_user);
             let out = run_ubus_cmd(client, &base_url, &token, "ash", &["-c", &ubus_cmd]).await;
             if !out.to_lowercase().contains("error") {
                 changed = true;
@@ -724,7 +798,7 @@ pub async fn execute_device_task(
                 inactivity_timeout: Some(Duration::from_secs(15)),
                 ..Default::default()
             });
-            let ssh_port = 22;
+            let ssh_port = if params.ssh_port == 0 { 22 } else { params.ssh_port };
             if let Ok(Ok(mut handle)) = tokio::time::timeout(
                 Duration::from_secs(8),
                 russh::client::connect(ssh_config, (host.as_str(), ssh_port), SshClientHandler)
@@ -734,9 +808,12 @@ pub async fn execute_device_task(
                     handle.authenticate_password("root", &active_pwd)
                 ).await {
                     if let Ok(channel) = handle.channel_open_session().await {
-                        let cmd = format!("(echo '{}'; sleep 1; echo '{}') | passwd {}", target_standard_pwd, target_standard_pwd, params.username);
-                        let _ = channel.exec(true, cmd.as_str()).await;
-                        changed = true;
+                        let escaped_pwd = shell_escape_single_quoted(&target_standard_pwd);
+                        let escaped_user = shell_escape_single_quoted(&params.username);
+                        let cmd = format!("(printf '%s\\n' {0}; sleep 1; printf '%s\\n' {0}) | passwd {1}", escaped_pwd, escaped_user);
+                        if channel.exec(true, cmd.as_str()).await.is_ok() {
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -744,7 +821,7 @@ pub async fn execute_device_task(
 
         if changed {
             tokio::time::sleep(Duration::from_millis(1000)).await;
-            let _ = tx.send(format!("[SUCCESS] {} Password successfully standardized to '{}'.", target_item, target_standard_pwd));
+            let _ = tx.send(format!("[SUCCESS] {} Password successfully standardized.", target_item));
             return DeviceRecord {
                 ip: target_item,
                 status: "Success".to_string(),
@@ -781,7 +858,7 @@ pub async fn execute_device_task(
                     if let Ok(res) = client.get(dl_url).bearer_auth(&token).send().await {
                         if res.status().is_success() {
                             if let Ok(bytes) = res.bytes().await {
-                                if !bytes.is_empty() && (bytes.starts_with(&[0x1f, 0x8b]) || bytes.len() > 200) {
+                                if is_valid_gzip(&bytes) {
                                     backup_bytes = bytes.to_vec();
                                     break;
                                 }
@@ -793,7 +870,7 @@ pub async fn execute_device_task(
                     if let Ok(res) = client.post(dl_url).bearer_auth(&token).json(&json!({})).send().await {
                         if res.status().is_success() {
                             if let Ok(bytes) = res.bytes().await {
-                                if !bytes.is_empty() && (bytes.starts_with(&[0x1f, 0x8b]) || bytes.len() > 200) {
+                                if is_valid_gzip(&bytes) {
                                     backup_bytes = bytes.to_vec();
                                     break;
                                 }
@@ -821,7 +898,7 @@ pub async fn execute_device_task(
                     if let Some(b64) = val.pointer("/result/1/data").and_then(|v| v.as_str()) {
                         let clean: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
                         if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&clean) {
-                            if !decoded.is_empty() {
+                            if is_valid_gzip(&decoded) {
                                 backup_bytes = decoded;
                             }
                         }
@@ -834,7 +911,7 @@ pub async fn execute_device_task(
                 if !b64_res.is_empty() && b64_res != "N/A" {
                     let clean: String = b64_res.chars().filter(|c| !c.is_whitespace()).collect();
                     if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&clean) {
-                        if !decoded.is_empty() {
+                        if is_valid_gzip(&decoded) {
                             backup_bytes = decoded;
                         }
                     }
@@ -846,7 +923,7 @@ pub async fn execute_device_task(
                 if !b64_res2.is_empty() && b64_res2 != "N/A" {
                     let clean: String = b64_res2.chars().filter(|c| !c.is_whitespace()).collect();
                     if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&clean) {
-                        if !decoded.is_empty() {
+                        if is_valid_gzip(&decoded) {
                             backup_bytes = decoded;
                         }
                     }
@@ -858,7 +935,7 @@ pub async fn execute_device_task(
                 if let Ok(res) = client.get(&luci_url).header("Cookie", format!("sysauth={}", token)).send().await {
                     if res.status().is_success() {
                         if let Ok(bytes) = res.bytes().await {
-                            if bytes.len() > 100 && (bytes.starts_with(&[0x1f, 0x8b]) || !bytes.starts_with(b"<!DOCTYPE")) {
+                            if is_valid_gzip(&bytes) {
                                 backup_bytes = bytes.to_vec();
                             }
                         }
@@ -874,7 +951,7 @@ pub async fn execute_device_task(
                 inactivity_timeout: Some(Duration::from_secs(30)),
                 ..Default::default()
             });
-            let ssh_port = 22;
+            let ssh_port = if params.ssh_port == 0 { 22 } else { params.ssh_port };
             if let Ok(Ok(mut handle)) = tokio::time::timeout(
                 Duration::from_secs(5),
                 russh::client::connect(ssh_config.clone(), (host.as_str(), ssh_port), SshClientHandler)
@@ -902,7 +979,7 @@ pub async fn execute_device_task(
                             let _ = stream.read_to_string(&mut b64_ssh).await;
                             let clean: String = b64_ssh.chars().filter(|c| !c.is_whitespace()).collect();
                             if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&clean) {
-                                if !decoded.is_empty() {
+                                if is_valid_gzip(&decoded) {
                                     backup_bytes = decoded;
                                 }
                             }
@@ -993,7 +1070,7 @@ pub async fn execute_device_task(
                 inactivity_timeout: Some(Duration::from_secs(30)),
                 ..Default::default()
             });
-            let ssh_port = 22;
+            let ssh_port = if params.ssh_port == 0 { 22 } else { params.ssh_port };
             if let Ok(Ok(mut handle)) = tokio::time::timeout(
                 Duration::from_secs(10),
                 russh::client::connect(ssh_config, (host.as_str(), ssh_port), SshClientHandler)
@@ -1052,7 +1129,7 @@ pub async fn execute_device_task(
                 }
             }
         }
-        let _ = tx.send(format!("[SUCCESS] {} SN: {}, MAC: {}, Password: {}.", target_item, sn, mac, active_pwd));
+        let _ = tx.send(format!("[SUCCESS] {} SN: {}, MAC: {}, Password: {}.", target_item, sn, mac, mask_password(&active_pwd)));
         return DeviceRecord {
             ip: target_item,
             status: "Success".to_string(),
@@ -1073,27 +1150,8 @@ pub async fn execute_device_task(
                 details: det,
             };
         } else {
-            let wifi_url = format!("{}/wireless/interfaces/config", api_url);
-            if let Ok(res) = client.get(&wifi_url).bearer_auth(&token).send().await {
-                if let Ok(val) = res.json::<Value>().await {
-                    let mut ssids = Vec::new();
-                    let mut macs = Vec::new();
-                    if let Some(interfaces) = val.get("data").and_then(|v| v.as_array()) {
-                        for iface in interfaces {
-                            let s = iface.get("ssid").and_then(|v| v.as_str()).unwrap_or("N/A");
-                            let k = iface.get("key").and_then(|v| v.as_str()).unwrap_or("N/A");
-                            ssids.push(s.to_string());
-                            ssids.push(k.to_string());
-                            if let Some(mac_arr) = iface.get("maclist").and_then(|v| v.as_array()) {
-                                for m in mac_arr {
-                                    if let Some(m_str) = m.as_str() {
-                                        macs.push(m_str.to_string());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    let mac_str = deduplicate_macs(&macs);
+            match extract_rest_wifi(client, &api_url, &token).await {
+                Ok((ssids, mac_str)) => {
                     let _ = tx.send(format!("[SUCCESS] {} Extracted {} SSIDs via REST API.", target_item, ssids.len() / 2));
                     let mut det = vec![mac_str];
                     det.extend(ssids);
@@ -1101,6 +1159,14 @@ pub async fn execute_device_task(
                         ip: target_item,
                         status: "Success".to_string(),
                         details: det,
+                    };
+                }
+                Err(err) => {
+                    let _ = tx.send(format!("[ERROR] {} Failed to extract Wi-Fi config: {}", target_item, err));
+                    return DeviceRecord {
+                        ip: target_item,
+                        status: "Failed".to_string(),
+                        details: vec![err],
                     };
                 }
             }
@@ -1259,15 +1325,30 @@ pub async fn execute_device_task(
                                 }
                             }
                         }
-                        let _ = tx.send(format!("[SUCCESS] {} Whitelist applied to {} SSIDs via REST API.", target_item, success_count));
-                        return DeviceRecord {
-                            ip: target_item,
-                            status: "Success".to_string(),
-                            details: vec![params.mac_addresses.join("\n"), format!("Updated {} SSIDs", success_count)],
-                        };
+                        if success_count > 0 || interfaces.is_empty() {
+                            let _ = tx.send(format!("[SUCCESS] {} Whitelist applied to {} SSIDs via REST API.", target_item, success_count));
+                            return DeviceRecord {
+                                ip: target_item,
+                                status: "Success".to_string(),
+                                details: vec![params.mac_addresses.join("\n"), format!("Updated {} SSIDs", success_count)],
+                            };
+                        } else {
+                            let _ = tx.send(format!("[ERROR] {} Failed to update MAC whitelist on any SSID via REST API.", target_item));
+                            return DeviceRecord {
+                                ip: target_item,
+                                status: "Failed".to_string(),
+                                details: vec!["Failed to update wireless interfaces".to_string()],
+                            };
+                        }
                     }
                 }
             }
+            let _ = tx.send(format!("[ERROR] {} Failed to query wireless interfaces via REST API.", target_item));
+            return DeviceRecord {
+                ip: target_item,
+                status: "Failed".to_string(),
+                details: vec!["Failed to fetch wireless interfaces".to_string()],
+            };
         }
     }
 
@@ -1292,10 +1373,6 @@ pub async fn execute_device_task(
                         reboot_sent = true;
                     }
                 }
-            }
-            if !reboot_sent {
-                run_ubus_cmd(client, &base_url, &token, "reboot", &[]).await;
-                reboot_sent = true;
             }
         }
 
@@ -1326,6 +1403,13 @@ pub async fn execute_device_task(
                 ip: target_item,
                 status: "Success".to_string(),
                 details: vec!["ARP & DHCP Cleared".to_string()],
+            };
+        } else {
+            let _ = tx.send(format!("[ERROR] {} Clear ARP requires UBUS (not supported via REST API).", target_item));
+            return DeviceRecord {
+                ip: target_item,
+                status: "Failed".to_string(),
+                details: vec!["UBUS required (REST unsupported)".to_string()],
             };
         }
     }
@@ -1456,7 +1540,18 @@ pub async fn execute_device_task(
             }
         }
 
-        let (ssids, _) = extract_ubus_wifi(client, &base_url, &token).await;
+        let ssids = if is_ubus {
+            let (s, _) = extract_ubus_wifi(client, &base_url, &token).await;
+            s
+        } else {
+            match extract_rest_wifi(client, &api_url, &token).await {
+                Ok((s, _)) => s,
+                Err(err) => {
+                    let _ = tx.send(format!("[INFO] {} REST Wi-Fi fetch warning: {}", target_item, err));
+                    Vec::new()
+                }
+            }
+        };
         let mut det = vec![fw.clone(), sn.clone(), mac.clone()];
         det.extend(ssids.clone());
 
@@ -1470,8 +1565,8 @@ pub async fn execute_device_task(
 
     DeviceRecord {
         ip: target_item,
-        status: "Success".to_string(),
-        details: vec![active_pwd],
+        status: "Failed".to_string(),
+        details: vec![format!("Unsupported or incomplete action: {}", mode)],
     }
 }
 
@@ -1551,8 +1646,8 @@ pub async fn run_automation_sequence(
                     lock.insert(item.clone(), record.clone());
                 }
 
-                let payload = record.details.join("|");
-                let _ = tx.send(format!("RESULT:{}|{}|{}", record.ip, record.status, payload));
+                let payload = serde_json::to_string(&record).unwrap_or_default();
+                let _ = tx.send(format!("RESULT:{}", payload));
 
                 let current = completed_counter.fetch_add(1, Ordering::Relaxed) + 1;
                 let _ = tx.send(format!("PROGRESS:{}/{}", current, total));
@@ -1614,7 +1709,7 @@ pub async fn run_automation_sequence(
             "Status".to_string(),
             "Firmware".to_string(),
             "Serial Number".to_string(),
-            "Mac Address (perline)".to_string(),
+            "MAC Address".to_string(),
             "SSID1".to_string(),
             "PASS1".to_string(),
             "SSID2".to_string(),
@@ -1655,6 +1750,12 @@ pub async fn run_automation_sequence(
             ],
             "restore_config" => vec![
                 "IP Address".to_string(), "Status".to_string(), "Details".to_string(),
+            ],
+            "update_firmware" => vec![
+                "IP Address".to_string(), "Status".to_string(), "Password".to_string(), "Details".to_string(),
+            ],
+            "verify" => vec![
+                "IP Address".to_string(), "Status".to_string(), "Password".to_string(),
             ],
             _ => vec!["IP Address".to_string(), "Status".to_string(), "Details".to_string()],
         };
@@ -1752,7 +1853,7 @@ pub async fn reboot_device_direct(
     };
 
     let mut port_active = is_port_open(&host, port_num, 2500).await;
-    if !port_active {
+    if !port_active && port_num != 6443 {
         if is_port_open(&host, 443, 1000).await {
             base_url = format!("https://{}:443", host);
             port_active = true;
@@ -1812,10 +1913,6 @@ pub async fn reboot_device_direct(
                 }
             }
         }
-        if !reboot_sent {
-            run_ubus_cmd(client, &base_url, &token, "reboot", &[]).await;
-            reboot_sent = true;
-        }
     }
 
     if reboot_sent {
@@ -1848,5 +1945,33 @@ mod tests {
         let raw: Vec<String> = Vec::new();
         let res = deduplicate_macs(&raw);
         assert_eq!(res, "None");
+    }
+
+    #[test]
+    fn test_is_valid_gzip() {
+        assert!(!is_valid_gzip(b"<html><body>Error 500</body></html>"));
+        assert!(!is_valid_gzip(&[0x1f, 0x8b, 0x08]));
+        let mut fake_gz = vec![0x1f, 0x8b, 0x08, 0x00];
+        fake_gz.extend_from_slice(&[0u8; 20]);
+        assert!(is_valid_gzip(&fake_gz));
+    }
+
+    #[test]
+    fn test_shell_escape_single_quoted() {
+        assert_eq!(shell_escape_single_quoted("simple123"), "'simple123'");
+        assert_eq!(shell_escape_single_quoted("p@ss'word!"), "'p@ss'\\''word!'");
+    }
+
+    #[test]
+    fn test_device_record_json_with_pipe() {
+        let rec = DeviceRecord {
+            ip: "10.0.0.1:6443".to_string(),
+            status: "Success".to_string(),
+            details: vec!["None".to_string(), "SSID|With|Pipe".to_string(), "Pass|123".to_string()],
+        };
+        let encoded = serde_json::to_string(&rec).unwrap();
+        let parsed: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(parsed["details"][1], "SSID|With|Pipe");
+        assert_eq!(parsed["details"][2], "Pass|123");
     }
 }
