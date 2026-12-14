@@ -7,7 +7,13 @@
 
 High-Performance Native Desktop Automation & Fleet Management Engine for Teltonika Networks devices (RUT, TRB, and TAP series), built with **Rust**, **Tokio**, **Axum**, and **Wry (WebView2)**.
 
-> **Personal Project Notice:** This application is developed as an independent personal automation utility. It is not an official Teltonika product and is provided as-is under the MIT License.
+> **Personal Project Notice:** Developed as an independent personal automation project with AI-assisted coding. It is not an official Teltonika product and is provided as-is under the MIT License.
+
+---
+
+## Preview
+
+![Teltonika Orchestrator v1.3.1](docs/screenshot.png)
 
 ---
 
