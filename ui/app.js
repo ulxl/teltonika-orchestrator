@@ -1588,13 +1588,32 @@ function startLogStream() {
 }
 
 function applyResultPayload(raw) {
-    const parts = raw.split('|');
-    const ip = parts[0];
-    const status = parts[1] || 'Failed';
+    let ip = '';
+    let status = 'Failed';
+    let details = [];
+
+    if (raw.startsWith('{')) {
+        try {
+            const parsed = JSON.parse(raw);
+            ip = parsed.ip || '';
+            status = parsed.status || 'Failed';
+            details = Array.isArray(parsed.details) ? parsed.details : [];
+        } catch (_) {
+            const parts = raw.split('|');
+            ip = parts[0] || '';
+            status = parts[1] || 'Failed';
+            details = parts.slice(2);
+        }
+    } else {
+        const parts = raw.split('|');
+        ip = parts[0] || '';
+        status = parts[1] || 'Failed';
+        details = parts.slice(2);
+    }
+
     const isSuccess = status.startsWith('Success');
     const badgeClass = isSuccess ? 'badge-success' : 'badge-danger';
     const action = document.getElementById('action').value;
-    const details = parts.slice(2);
 
     const candidateRows = Array.from(document.querySelectorAll('#resultsBody tr[data-ip]')).filter(r => r.getAttribute('data-ip') === ip);
     const tr = candidateRows.find(r => r.getAttribute('data-status') === 'Pending') || candidateRows[0];
@@ -2029,6 +2048,35 @@ function updateProgressLog(ip, msg) {
     }
 }
 
+function formatMacColon(raw) {
+    const first = (raw || '').replace(/[\n\r]+/g, ' ').split(' ')[0].trim();
+    if (!first || first === '-' || first.toUpperCase() === 'N/A' || first.toUpperCase() === 'NONE') {
+        return '';
+    }
+    const hexOnly = first.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+    if (hexOnly.length === 12) {
+        return hexOnly.match(/.{2}/g).join(':');
+    }
+    return first.toUpperCase();
+}
+
+function csvEscape(val) {
+    const str = String(val || '');
+    if (/[",\r\n]/.test(str)) {
+        return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+}
+
+function formatRmsDeviceName(rawIp, rowPort) {
+    const hasPort = rawIp.includes(':');
+    const port = (hasPort ? rawIp.split(':')[1] : (rowPort || '')).trim();
+    if (port === '8443') return 'xxx-Modem';
+    if (port === '9443') return 'xxx-Backup';
+    if (port === '6443') return 'xxx-AP';
+    return 'xxx';
+}
+
 function exportRmsCsv() {
     const rows = document.querySelectorAll('#resultsBody tr[data-ip]');
     if (rows.length === 0) {
@@ -2036,11 +2084,12 @@ function exportRmsCsv() {
         return;
     }
     const action = document.getElementById('action').value;
-    const csvLines = ['Device Name,Serial Number,MAC Address,Password'];
+    const csvLines = ['mac,serial,name,password_confirmation'];
     let count = 0;
 
     rows.forEach(r => {
         const ip = r.getAttribute('data-ip') || '';
+        const rowPort = r.getAttribute('data-port') || document.getElementById('port')?.value || '';
         const status = r.getAttribute('data-status') || '';
         if (status !== 'Success') return;
 
@@ -2068,9 +2117,10 @@ function exportRmsCsv() {
             pwd = cells[3] || document.getElementById('passwords').value.split(',')[0].trim() || 'qwerty123';
         }
 
-        const cleanMac = mac.replace(/[\n\r]+/g, ' ').split(' ')[0].trim();
+        const cleanMac = formatMacColon(mac);
+        const deviceName = formatRmsDeviceName(ip, rowPort);
         if (sn || cleanMac) {
-            csvLines.push(`"${ip}","${sn}","${cleanMac}","${pwd}"`);
+            csvLines.push(`${csvEscape(cleanMac)},${csvEscape(sn)},${csvEscape(deviceName)},${csvEscape(pwd)}`);
             count++;
         }
     });
