@@ -2,3 +2,6 @@
 /results
 *.old
 *.new
+# Holds real device passwords. Never commit it.
+/config/*
+!/config/templates.example.json

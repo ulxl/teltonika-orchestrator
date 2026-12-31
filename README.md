@@ -13,7 +13,7 @@ High-Performance Native Desktop Automation & Fleet Management Engine for Teltoni
 
 ## Preview
 
-![Teltonika Orchestrator v1.3.1](docs/screenshot.png)
+![Teltonika Orchestrator](docs/screenshot.png)
 
 ---
 
@@ -33,16 +33,16 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 
 ### 1. General Fleet Automation
 - **Data Extraction**: Pulls hardware identifiers, firmware versions, serial numbers, MAC addresses, and cellular parameters (IMEI, ICCID, IMSI, Operator, RSSI, RSRP, RSRQ, SINR).
-- **Password Standardization**: Validates and updates device administrative passwords across fleets with safe shell escaping and configured SSH port fallbacks. Supports multiple comma-separated standard passwords with dot-masking and visibility eye toggles.
+- **Password Standardization**: Validates and updates device administrative passwords across fleets with safe shell escaping, and confirms each change by logging in with the new password. Supports multiple comma-separated standard passwords with dot-masking and visibility eye toggles.
 - **Backup & Restore**: Automatically downloads validated gzip configuration archives (`.tar.gz`) or batch-deploys backup configuration packages.
-- **Firmware Upgrades**: Transfers firmware files over SSH and executes upgrade sequences with automated reboot tracking and structured Excel reporting.
+- **Firmware Upgrades**: Transfers firmware files over SSH and verifies the image before flashing, and confirms the reboot and new version, with structured Excel reporting.
 - **Single-Click Reboot**: Instantly dispatches reboot signals to individual devices with confirmation safeguard and strict AP port protection.
 
 ### 2. Access Point (AP) Operations
 - **Strict Port Isolation**: AP operations stay strictly on the configured AP port without falling back to router ports.
 - **Dual-Protocol Wi-Fi Audit**: Pulls SSIDs, firmware/serial/MAC info, and pre-shared keys over both RutOS REST API and UBUS JSON-RPC.
 - **MAC Whitelist Extraction**: Displays active whitelist filtering rules per radio with deduplication.
-- **Safe Non-Destructive MAC Insertion**: Safely appends new MAC addresses to access point whitelists without overwriting existing permitted clients.
+- **Safe Non-Destructive MAC Insertion**: Appends new MAC addresses only to whitelists that are already active. SSIDs with a block list are skipped, and SSIDs with the filter off are changed only when you opt in.
 
 ### 3. Multi-Port Bundle Diagnostics & RMS Export
 - **Batch Port Scanning**: Validates device responsiveness across multiple mapped ports in a single run.
@@ -57,6 +57,29 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 - **Dark & Light Mode**: Automatic system preference detection with manual toggle.
 - **Real-Time Terminal Console**: Live JSON-backed SSE streaming event logs with automatic password masking, tag filtering (All, Info, Success, Error), and full-text search.
 - **Interactive Data Table**: Drag-to-resize columns, status pill badges, and one-click clipboard copying.
+
+---
+
+## What's New in v1.4.0
+
+This release makes batch actions safer and their results trustworthy.
+
+### Changed behavior
+- **No port guessing**: actions that change a device never fall back to another port. A closed or invalid port now fails. Only Verify and Extract Device Data may read from another port, and only for addresses without a port.
+- **Safer Add MAC**: only whitelists that are already active are extended. Block lists are skipped. Turning on a filter that is off needs an explicit opt-in.
+
+### Reliability
+- **Password changes** count as successful only after a login with the new password.
+- **Firmware upgrades** check the SHA-256 checksum, let the device validate the image, and confirm the reboot and firmware version.
+- **Restore, reboot, ARP and RMS actions** report the errors returned by the device.
+- **SSH fallback** for passwords, backup and restore is used only when the serial number or MAC matches the same device.
+- Devices that fail immediately are no longer missing from the results table.
+
+### Security
+- The local API requires a random token for each session and rejects requests from other sites.
+- Device data is always shown as plain text, protected by a Content Security Policy.
+
+The new checks were tested against a simulated device. Try firmware upgrade and restore on one device before running them on a fleet.
 
 ---
 
@@ -120,13 +143,14 @@ All configuration and custom templates are stored locally in the workspace direc
 ├── .github/workflows/
 │   └── release.yml        # Automated Windows build & GitHub Release pipeline
 ├── config/
-│   └── templates.json     # Default password templates and app preferences
+│   └── templates.example.json  # Sample config (the real templates.json is never committed)
 ├── src/
 │   ├── config.rs          # Workspace and configuration lifecycle management
 │   ├── excel.rs           # Multi-sheet Excel report generator
 │   ├── lib.rs             # Module definitions
 │   ├── main.rs            # Application entrypoint & Wry WebView2 window
 │   ├── server.rs          # Axum HTTP routes, SSE streaming & API handlers
+│   ├── ssh.rs             # SSH commands and uploads with exit status checks
 │   ├── teltonika.rs       # Teltonika RutOS UBUS/REST automation engine
 │   └── updater.rs         # GitHub Releases version checking & in-place update engine
 ├── ui/

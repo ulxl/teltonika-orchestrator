@@ -5,23 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, Mutex};
-use async_trait::async_trait;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use base64::Engine;
 
-struct SshClientHandler;
-
-#[async_trait]
-impl russh::client::Handler for SshClientHandler {
-    type Error = russh::Error;
-
-    async fn check_server_key(
-        &mut self,
-        _server_public_key: &ssh_key::PublicKey,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
-    }
-}
+use crate::ssh::{self, SshHandle};
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
@@ -33,6 +19,8 @@ pub struct JobParams {
     pub passwords: Vec<String>,
     pub standard_passwords: Vec<String>,
     pub mac_addresses: Vec<String>,
+    /// Also turn the whitelist on for SSIDs whose MAC filter is off.
+    pub enable_mac_filter: bool,
     pub username: String,
     pub port: String,
     pub ssh_port: u16,
@@ -83,24 +71,27 @@ pub async fn is_port_open(host: &str, port: u16, timeout_ms: u64) -> bool {
     }
 }
 
-pub async fn is_reachable(ip: &str) -> bool {
-    let hostname = ip
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .split(':')
-        .next()
-        .unwrap_or(ip);
-
-    for &port in &[8443, 80, 443, 22, 822] {
-        if is_port_open(hostname, port, 350).await {
-            return true;
-        }
-    }
-    false
+#[derive(Debug)]
+pub enum UbusError {
+    /// No usable answer. The command may or may not have run.
+    NoReply(String),
+    /// The device answered and reported a failure.
+    Failed(String),
 }
 
-pub async fn run_ubus_cmd(client: &Client, base_url: &str, session_id: &str, cmd: &str, args: &[&str]) -> String {
-    let url = format!("{}/ubus", base_url);
+impl std::fmt::Display for UbusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UbusError::NoReply(e) => write!(f, "no reply from device ({})", e),
+            UbusError::Failed(e) => write!(f, "{}", e),
+        }
+    }
+}
+
+const UBUS_READ_LIMIT: Duration = Duration::from_millis(4500);
+const UBUS_ACTION_LIMIT: Duration = Duration::from_secs(20);
+
+pub async fn ubus_exec(client: &Client, base_url: &str, session_id: &str, cmd: &str, args: &[&str], limit: Duration) -> Result<String, UbusError> {
     let payload = json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -110,19 +101,137 @@ pub async fn run_ubus_cmd(client: &Client, base_url: &str, session_id: &str, cmd
             "params": args
         }]
     });
+    let res = client
+        .post(format!("{}/ubus", base_url))
+        .timeout(limit)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| UbusError::NoReply(e.without_url().to_string()))?;
+    if !res.status().is_success() {
+        return Err(UbusError::Failed(format!("UBUS HTTP {}", res.status().as_u16())));
+    }
+    let val = res.json::<Value>().await.map_err(|e| UbusError::NoReply(e.without_url().to_string()))?;
 
-    let send_fut = async {
-        if let Ok(res) = client.post(&url).json(&payload).send().await {
-            if let Ok(val) = res.json::<Value>().await {
-                if let Some(stdout) = val.pointer("/result/1/stdout").and_then(|v| v.as_str()) {
-                    return stdout.trim().to_string();
-                }
-            }
-        }
-        "N/A".to_string()
+    match val.pointer("/result/0").and_then(|v| v.as_i64()) {
+        Some(0) => {}
+        Some(6) => return Err(UbusError::Failed("UBUS permission denied".to_string())),
+        Some(code) => return Err(UbusError::Failed(format!("UBUS error {}", code))),
+        None => return Err(UbusError::Failed("UBUS call rejected".to_string())),
+    }
+    let text = |key: &str| val.pointer(&format!("/result/1/{}", key)).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    match val.pointer("/result/1/code").and_then(|v| v.as_i64()) {
+        Some(0) => Ok(text("stdout")),
+        Some(code) => Err(UbusError::Failed(format!("{} exit code {} {}", cmd, code, text("stderr")).trim().to_string())),
+        None => Err(UbusError::Failed(format!("{} returned no exit code", cmd))),
+    }
+}
+
+/// For display values only: failures and empty output both become "N/A".
+pub async fn ubus_read(client: &Client, base_url: &str, session_id: &str, cmd: &str, args: &[&str]) -> String {
+    match ubus_exec(client, base_url, session_id, cmd, args, UBUS_READ_LIMIT).await {
+        Ok(out) if !out.is_empty() => out,
+        _ => "N/A".to_string(),
+    }
+}
+
+/// RutOS can answer HTTP 200 with `"success": false`, so the body is checked too.
+async fn rest_result(sent: Result<reqwest::Response, reqwest::Error>) -> Result<(), UbusError> {
+    let res = sent.map_err(|e| UbusError::NoReply(e.without_url().to_string()))?;
+    let status = res.status();
+    let body = res.json::<Value>().await.unwrap_or(Value::Null);
+    if status.is_success() && body.get("success").and_then(|v| v.as_bool()) != Some(false) {
+        return Ok(());
+    }
+    let reason = body.pointer("/errors/0/error").and_then(|v| v.as_str()).unwrap_or("");
+    Err(UbusError::Failed(format!("REST HTTP {} {}", status.as_u16(), reason).trim().to_string()))
+}
+
+/// Splits `host` or `host:port`. A bad port is an error, never a silent default.
+pub fn parse_target(item: &str) -> Result<(String, Option<u16>), String> {
+    let clean = item.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
+    let (host, port) = match clean.split_once(':') {
+        Some((host, port)) => match port.parse::<u16>() {
+            Ok(p) if p > 0 => (host, Some(p)),
+            _ => return Err(format!("Invalid port '{}'", port)),
+        },
+        None => (clean, None),
     };
+    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) {
+        return Err(format!("Invalid address '{}'", item));
+    }
+    Ok((host.to_string(), port))
+}
 
-    tokio::time::timeout(Duration::from_millis(4500), send_fut).await.unwrap_or_else(|_| "N/A".to_string())
+/// Behind port forwarding, another port on the same IP is another device. Only read-only
+/// actions on a bare address may look for the device on a different port.
+fn allows_port_fallback(mode: &str, has_explicit_port: bool, is_ap: bool) -> bool {
+    !has_explicit_port && !is_ap && matches!(mode, "verify" | "extract_data")
+}
+
+/// An authenticated management session with one device.
+pub struct Session<'a> {
+    pub client: &'a Client,
+    pub host: &'a str,
+    pub base_url: &'a str,
+    pub api_url: &'a str,
+    pub token: &'a str,
+    pub is_ubus: bool,
+}
+
+impl Session<'_> {
+    async fn ubus(&self, cmd: &str, args: &[&str]) -> Result<String, UbusError> {
+        ubus_exec(self.client, self.base_url, self.token, cmd, args, UBUS_ACTION_LIMIT).await
+    }
+
+    /// Serial number and MAC address, `None` where unavailable.
+    async fn identity(&self) -> (Option<String>, Option<String>) {
+        if self.is_ubus {
+            let serial = ubus_read(self.client, self.base_url, self.token, "mnf_info", &["-s"]).await;
+            let mac = ubus_read(self.client, self.base_url, self.token, "mnf_info", &["-m"]).await;
+            return (known(&serial), known(&mac));
+        }
+        let url = format!("{}/system/device/status", self.api_url);
+        let val = match self.client.get(&url).bearer_auth(self.token).send().await {
+            Ok(res) => res.json::<Value>().await.unwrap_or(Value::Null),
+            Err(_) => Value::Null,
+        };
+        let field = |key: &str| val.pointer(&format!("/data/mnfinfo/{}", key)).and_then(|v| v.as_str()).and_then(known);
+        (field("serial"), field("mac"))
+    }
+
+    /// Opens SSH and proves it reaches the same device as this web session.
+    async fn matching_ssh(&self, ssh_port: u16, users: &[&str], password: &str) -> Result<SshHandle, String> {
+        let handle = ssh::connect(self.host, ssh_port, users, password).await?;
+        let expected = self.identity().await;
+        let mut found = [None, None];
+        for (slot, flag) in found.iter_mut().zip(["-s", "-m"]) {
+            let out = ssh::exec(&handle, &format!("mnf_info {}", flag), Duration::from_secs(10)).await;
+            *slot = out.ok().and_then(|o| o.into_success().ok()).and_then(|s| known(&s));
+        }
+        let [serial, mac] = found;
+        if same_device(&expected, &(serial, mac)) {
+            Ok(handle)
+        } else {
+            Err(format!("SSH port {} could not be confirmed as the same device, nothing was changed", ssh_port))
+        }
+    }
+}
+
+fn known(value: &str) -> Option<String> {
+    let clean = value.trim();
+    (!clean.is_empty() && clean != "N/A").then(|| clean.to_string())
+}
+
+fn same_device(web: &(Option<String>, Option<String>), ssh: &(Option<String>, Option<String>)) -> bool {
+    if let (Some(a), Some(b)) = (&web.0, &ssh.0) {
+        return a.eq_ignore_ascii_case(b);
+    }
+    let hex = |m: &str| m.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_uppercase();
+    match (&web.1, &ssh.1) {
+        (Some(a), Some(b)) => hex(a).len() == 12 && hex(a) == hex(b),
+        _ => false,
+    }
 }
 
 pub async fn try_login(
@@ -258,65 +367,195 @@ pub async fn extract_rest_wifi(client: &Client, api_url: &str, token: &str) -> R
     Ok((ssids, deduplicate_macs(&macs)))
 }
 
-pub async fn extract_ubus_wifi(client: &Client, base_url: &str, token: &str) -> (Vec<String>, String) {
-    let wireless = run_ubus_cmd(client, base_url, token, "cat", &["/etc/config/wireless"]).await;
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct WifiIface {
+    pub mode: String,
+    pub ssid: Option<String>,
+    pub key: Option<String>,
+    pub macfilter: String,
+    pub maclist: Vec<String>,
+}
+
+/// Parses the `wifi-iface` sections of /etc/config/wireless in file order (the uci index order).
+pub fn parse_wifi_ifaces(config: &str) -> Vec<WifiIface> {
+    let mut ifaces: Vec<WifiIface> = Vec::new();
+    let mut in_iface = false;
+    for line in config.lines() {
+        let trimmed = line.trim();
+        let mut words = trimmed.split_whitespace();
+        let (kind, name) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+        if kind == "config" {
+            in_iface = name == "wifi-iface";
+            if in_iface {
+                ifaces.push(WifiIface::default());
+            }
+            continue;
+        }
+        let Some(iface) = ifaces.last_mut().filter(|_| in_iface) else { continue };
+        let value = match trimmed.split('\'').nth(1) {
+            Some(quoted) => quoted.to_string(),
+            None => words.next().unwrap_or("").trim_matches('"').to_string(),
+        };
+        match (kind, name) {
+            ("option", "mode") => iface.mode = value,
+            ("option", "ssid") => iface.ssid = Some(value),
+            ("option", "key") => iface.key = Some(value),
+            ("option", "macfilter") => iface.macfilter = value,
+            ("list" | "option", "maclist") => iface.maclist.extend(value.split_whitespace().map(|m| m.to_uppercase())),
+            _ => {}
+        }
+    }
+    ifaces
+}
+
+pub async fn extract_ubus_wifi(client: &Client, base_url: &str, token: &str) -> Result<(Vec<String>, String), String> {
+    let wireless = ubus_exec(client, base_url, token, "cat", &["/etc/config/wireless"], UBUS_READ_LIMIT)
+        .await
+        .map_err(|e| format!("Cannot read Wi-Fi config: {}", e))?;
     let mut ssids = Vec::new();
     let mut macs = Vec::new();
+    for iface in parse_wifi_ifaces(&wireless) {
+        ssids.push(iface.ssid.unwrap_or_else(|| "N/A".to_string()));
+        ssids.push(iface.key.unwrap_or_else(|| "N/A".to_string()));
+        macs.extend(iface.maclist);
+    }
+    Ok((ssids, deduplicate_macs(&macs)))
+}
 
-    let mut current_ssid = "N/A".to_string();
-    let mut current_key = "N/A".to_string();
-    let mut in_iface = false;
+pub fn normalize_mac(raw: &str) -> Option<String> {
+    let clean = raw.trim().to_uppercase().replace('-', ":");
+    let parts: Vec<&str> = clean.split(':').collect();
+    let valid = parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()));
+    valid.then_some(clean)
+}
 
-    for line in wireless.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("config wifi-iface") {
-            if in_iface {
-                ssids.push(current_ssid.clone());
-                ssids.push(current_key.clone());
+#[derive(Debug, PartialEq)]
+pub enum MacPlan {
+    /// MACs to add on top of the existing list.
+    Add(Vec<String>),
+    AlreadyPresent,
+    Skip(&'static str),
+}
+
+/// Adding to a block list would block the device, and enabling an unused filter would cut off
+/// every client that is not listed. Only an active whitelist is extended by default.
+pub fn plan_mac_update(iface: &WifiIface, wanted: &[String], enable_filter: bool) -> MacPlan {
+    if matches!(iface.mode.to_lowercase().as_str(), "sta" | "client" | "mesh" | "adhoc" | "monitor") {
+        return MacPlan::Skip("not an access point interface");
+    }
+    let missing: Vec<String> = wanted.iter().filter(|m| !iface.maclist.contains(m)).cloned().collect();
+    match iface.macfilter.to_lowercase().as_str() {
+        "allow" if missing.is_empty() => MacPlan::AlreadyPresent,
+        "allow" => MacPlan::Add(missing),
+        "deny" => MacPlan::Skip("MAC filter is a block list"),
+        "" | "0" | "none" | "disable" | "disabled" if enable_filter => MacPlan::Add(missing),
+        "" | "0" | "none" | "disable" | "disabled" => MacPlan::Skip("MAC filter is off"),
+        _ => MacPlan::Skip("unknown MAC filter mode"),
+    }
+}
+
+/// Adds MACs to the whitelists. `Ok` only when every eligible SSID was handled.
+pub async fn add_macs(session: &Session<'_>, macs: &[String], enable_filter: bool) -> Result<String, String> {
+    let (mut updated, mut present) = (0, 0);
+    let mut skipped: Vec<String> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+
+    if session.is_ubus {
+        let config = session.ubus("cat", &["/etc/config/wireless"]).await.map_err(|e| format!("Cannot read Wi-Fi config: {}", e))?;
+        for (i, iface) in parse_wifi_ifaces(&config).iter().enumerate() {
+            let label = iface.ssid.clone().unwrap_or_else(|| format!("#{}", i + 1));
+            let missing = match plan_mac_update(iface, macs, enable_filter) {
+                MacPlan::Skip(why) => {
+                    skipped.push(format!("{}: {}", label, why));
+                    continue;
+                }
+                MacPlan::AlreadyPresent => {
+                    present += 1;
+                    continue;
+                }
+                MacPlan::Add(missing) => missing,
+            };
+            let section = format!("wireless.@wifi-iface[{}]", i);
+            // The list is filled before the filter is switched on.
+            let mut commands: Vec<(&str, String)> = missing.iter().map(|m| ("add_list", format!("{}.maclist={}", section, m))).collect();
+            if !iface.macfilter.eq_ignore_ascii_case("allow") {
+                commands.push(("set", format!("{}.macfilter=allow", section)));
             }
-            in_iface = true;
-            current_ssid = "N/A".to_string();
-            current_key = "N/A".to_string();
-        } else if in_iface && trimmed.starts_with("config ") {
-            ssids.push(current_ssid.clone());
-            ssids.push(current_key.clone());
-            in_iface = false;
-        } else if in_iface {
-            if trimmed.starts_with("option ssid ") {
-                let parts: Vec<&str> = trimmed.split('\'').collect();
-                current_ssid = if parts.len() > 1 {
-                    parts[1].to_string()
-                } else {
-                    trimmed.split_whitespace().nth(2).unwrap_or("N/A").to_string()
-                };
-            } else if trimmed.starts_with("option key ") {
-                let parts: Vec<&str> = trimmed.split('\'').collect();
-                current_key = if parts.len() > 1 {
-                    parts[1].to_string()
-                } else {
-                    trimmed.split_whitespace().nth(2).unwrap_or("N/A").to_string()
-                };
-            } else if trimmed.starts_with("list maclist ") {
-                let parts: Vec<&str> = trimmed.split('\'').collect();
-                let m = if parts.len() > 1 {
-                    parts[1].to_string()
-                } else {
-                    trimmed.split_whitespace().nth(2).unwrap_or("").to_string()
-                };
-                if !m.is_empty() {
-                    macs.push(m);
+            for (verb, arg) in &commands {
+                if let Err(e) = session.ubus("uci", &[verb, arg]).await {
+                    let _ = session.ubus("uci", &["revert", "wireless"]).await;
+                    return Err(format!("{}: {} (no changes were saved)", label, e));
+                }
+            }
+            updated += 1;
+        }
+        if updated > 0 {
+            if let Err(e) = session.ubus("uci", &["commit", "wireless"]).await {
+                let _ = session.ubus("uci", &["revert", "wireless"]).await;
+                return Err(format!("Saving Wi-Fi config failed: {}", e));
+            }
+            if let Err(e) = session.ubus("ash", &["-c", "/sbin/wifi reload >/dev/null 2>&1 &"]).await {
+                errors.push(format!("saved, but Wi-Fi reload was not confirmed: {}", e));
+            }
+        }
+    } else {
+        let list_url = format!("{}/wireless/interfaces/config", session.api_url);
+        let res = session.client.get(&list_url).bearer_auth(session.token).send().await.map_err(|e| format!("Cannot read Wi-Fi config: {}", e.without_url()))?;
+        if !res.status().is_success() {
+            return Err(format!("Cannot read Wi-Fi config: REST HTTP {}", res.status().as_u16()));
+        }
+        let val = res.json::<Value>().await.map_err(|_| "Cannot read Wi-Fi config: invalid JSON".to_string())?;
+        let entries = val.get("data").and_then(|v| v.as_array()).ok_or("Cannot read Wi-Fi config: no interface list")?;
+        for entry in entries {
+            let text = |key: &str| entry.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let id = text("id");
+            let iface = WifiIface {
+                mode: text("mode"),
+                ssid: Some(text("ssid")),
+                key: None,
+                macfilter: text("macfilter"),
+                maclist: match entry.get("maclist") {
+                    Some(Value::Array(list)) => list.iter().filter_map(|m| m.as_str()).map(|m| m.trim().to_uppercase()).collect(),
+                    Some(Value::String(s)) => s.split([' ', ',', '\n', ';']).filter(|m| !m.is_empty()).map(|m| m.to_uppercase()).collect(),
+                    _ => Vec::new(),
+                },
+            };
+            let label = if text("ssid").is_empty() { format!("#{}", id) } else { text("ssid") };
+            if id.is_empty() {
+                errors.push(format!("{}: interface has no id", label));
+                continue;
+            }
+            match plan_mac_update(&iface, macs, enable_filter) {
+                MacPlan::Skip(why) => skipped.push(format!("{}: {}", label, why)),
+                MacPlan::AlreadyPresent => present += 1,
+                MacPlan::Add(missing) => {
+                    let mut maclist = iface.maclist.clone();
+                    maclist.extend(missing);
+                    let payload = json!({ "data": { "macfilter": "allow", "maclist": maclist } });
+                    let sent = session.client.put(format!("{}/{}", list_url, id)).bearer_auth(session.token).json(&payload).send().await;
+                    match rest_result(sent).await {
+                        Ok(()) => updated += 1,
+                        Err(e) => errors.push(format!("{}: {}", label, e)),
+                    }
                 }
             }
         }
     }
 
-    if in_iface {
-        ssids.push(current_ssid);
-        ssids.push(current_key);
+    let mut summary = format!("Updated {} SSIDs", updated);
+    if present > 0 {
+        summary.push_str(&format!(", {} already complete", present));
     }
-
-    let mac_str = deduplicate_macs(&macs);
-    (ssids, mac_str)
+    if !skipped.is_empty() {
+        summary.push_str(&format!(", {} skipped ({})", skipped.len(), skipped.join("; ")));
+    }
+    if !errors.is_empty() {
+        return Err(format!("{}. Errors: {}", summary, errors.join("; ")));
+    }
+    if updated + present == 0 {
+        return Err(format!("No SSID with an active whitelist. {}", summary));
+    }
+    Ok(summary)
 }
 
 pub async fn check_rms_connection_status(client: &Client, base_url: &str, api_url: &str, token: &str, is_ubus: bool) -> String {
@@ -334,270 +573,326 @@ pub async fn check_rms_connection_status(client: &Client, base_url: &str, api_ur
         }
     }
 
-    let ubus_status = run_ubus_cmd(client, base_url, token, "cat", &["/tmp/rms_status"]).await;
+    let ubus_status = ubus_read(client, base_url, token, "cat", &["/tmp/rms_status"]).await;
     if ubus_status != "N/A" && !ubus_status.is_empty() {
         return ubus_status;
     }
 
-    let service_status = run_ubus_cmd(client, base_url, token, "/etc/init.d/rms_mqtt", &["status"]).await;
+    let service_status = ubus_read(client, base_url, token, "/etc/init.d/rms_mqtt", &["status"]).await;
     if service_status.to_lowercase().contains("running") {
         return "service running".to_string();
     }
 
-    "reconnect signal acknowledged".to_string()
+    "unknown (reconnect accepted)".to_string()
+}
+
+fn failed(ip: String, details: Vec<String>) -> DeviceRecord {
+    DeviceRecord { ip, status: "Failed".to_string(), details }
+}
+
+fn succeeded(ip: String, details: Vec<String>) -> DeviceRecord {
+    DeviceRecord { ip, status: "Success".to_string(), details }
+}
+
+fn passwd_command(user: &str, new_password: &str) -> String {
+    format!(
+        "(printf '%s\\n' {0}; sleep 1; printf '%s\\n' {0}) | passwd {1}",
+        shell_escape_single_quoted(new_password),
+        shell_escape_single_quoted(user)
+    )
+}
+
+/// Changes the password, then logs in with the new one. Only that login counts as success.
+pub async fn standardize_password(
+    session: &Session<'_>,
+    username: &str,
+    current: &str,
+    target: &str,
+    ssh_port: u16,
+    tx: &broadcast::Sender<String>,
+    label: &str,
+) -> Result<(), String> {
+    // `Ok` means accepted, `NoReply` means it might have been applied.
+    let mut outcome = if session.is_ubus {
+        session.ubus("ash", &["-c", &passwd_command(username, target)]).await.map(|_| ())
+    } else {
+        let mut user_id = username.to_string();
+        let users_url = format!("{}/users/config", session.api_url);
+        if let Ok(res) = session.client.get(&users_url).bearer_auth(session.token).send().await {
+            if let Ok(val) = res.json::<Value>().await {
+                let users = val.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let found = users.iter().find(|u| u.get("username").and_then(|v| v.as_str()) == Some(username));
+                if let Some(id) = found.and_then(|u| u.get("id")).and_then(|v| v.as_str()) {
+                    user_id = id.to_string();
+                }
+            }
+        }
+        let payload = json!({
+            "data": {
+                "current_password": current,
+                "password": target,
+                "password_confirm": target
+            }
+        });
+        rest_result(session.client.put(format!("{}/{}", users_url, user_id)).bearer_auth(session.token).json(&payload).send().await).await
+    };
+
+    let refused = match &outcome {
+        Err(UbusError::Failed(e)) => Some(e.clone()),
+        _ => None,
+    };
+    if let Some(first_error) = refused {
+        let _ = tx.send(format!("[INFO] {} Web method refused ({}). Trying SSH...", label, first_error));
+        let handle = session
+            .matching_ssh(ssh_port, &["root"], current)
+            .await
+            .map_err(|e| format!("{}; {}", first_error, e))?;
+        outcome = match ssh::exec(&handle, &passwd_command(username, target), Duration::from_secs(20)).await {
+            Ok(out) if out.exit_code.is_none() => Err(UbusError::NoReply("SSH closed early".to_string())),
+            Ok(out) => out.into_success().map(|_| ()).map_err(UbusError::Failed),
+            Err(e) => Err(UbusError::NoReply(e)),
+        };
+        if let Err(UbusError::Failed(e)) = &outcome {
+            return Err(format!("{}; SSH: {}", first_error, e));
+        }
+    }
+
+    for _ in 0..3 {
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        if try_login(session.client, session.base_url, username, target, tx, label).await.is_some() {
+            return Ok(());
+        }
+    }
+    let cause = outcome.err().map(|e| format!(" ({})", e)).unwrap_or_default();
+    Err(format!("Not confirmed: login with the new password failed{}. The device may use either password", cause))
+}
+
+pub async fn send_reboot(session: &Session<'_>, port: u16) -> Result<(), String> {
+    let mut result = if session.is_ubus {
+        session.ubus("reboot", &[]).await.map(|_| ())
+    } else {
+        rest_result(session.client.post(format!("{}/system/actions/reboot", session.api_url)).bearer_auth(session.token).send().await).await
+    };
+    if !session.is_ubus && matches!(result, Err(UbusError::Failed(_))) {
+        result = rest_result(session.client.post(format!("{}/actions/reboot", session.api_url)).bearer_auth(session.token).send().await).await;
+    }
+    match result {
+        Ok(()) => Ok(()),
+        Err(UbusError::Failed(e)) => Err(e),
+        // The device may restart before it can answer. It counts only if it really goes offline.
+        Err(UbusError::NoReply(e)) => {
+            for _ in 0..8 {
+                if !is_port_open(session.host, port, 1000).await {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            Err(format!("No reply and the device is still online ({})", e))
+        }
+    }
+}
+
+pub async fn restore_backup(session: &Session<'_>, backup: &[u8], password: &str, ssh_port: u16, tx: &broadcast::Sender<String>, label: &str) -> Result<String, String> {
+    if !is_valid_gzip(backup) {
+        return Err("The selected file is not a valid .tar.gz backup".to_string());
+    }
+    let mut web_error = "REST API not available".to_string();
+    if !session.is_ubus {
+        let part = reqwest::multipart::Part::bytes(backup.to_vec())
+            .file_name("backup.tar.gz")
+            .mime_str("application/x-targz")
+            .map_err(|e| e.to_string())?;
+        let form = reqwest::multipart::Form::new().part("file", part);
+        let upload = session
+            .client
+            .post(format!("{}/backup/actions/upload", session.api_url))
+            .timeout(Duration::from_secs(120))
+            .bearer_auth(session.token)
+            .multipart(form)
+            .send()
+            .await;
+        match rest_result(upload).await {
+            Ok(()) => {
+                let apply = session
+                    .client
+                    .post(format!("{}/backup/actions/apply", session.api_url))
+                    .timeout(Duration::from_secs(60))
+                    .bearer_auth(session.token)
+                    .json(&json!({}))
+                    .send()
+                    .await;
+                match rest_result(apply).await {
+                    Ok(()) => return Ok("Restore accepted, device is applying the config".to_string()),
+                    Err(UbusError::Failed(e)) => web_error = format!("apply refused: {}", e),
+                    Err(e) => return Err(format!("Backup uploaded, but applying it was not confirmed: {}", e)),
+                }
+            }
+            Err(e) => web_error = format!("upload failed: {}", e),
+        }
+    }
+
+    let _ = tx.send(format!("[INFO] {} Web restore not possible ({}). Trying SSH...", label, web_error));
+    let with_cause = |e: String| format!("{}; {}", web_error, e);
+    let handle = session.matching_ssh(ssh_port, &["root"], password).await.map_err(with_cause)?;
+    ssh::upload(&handle, "/tmp/restore_backup.tar.gz", backup, |_| true).await.map_err(with_cause)?;
+    ssh::exec(&handle, "sysupgrade -r /tmp/restore_backup.tar.gz && sync", Duration::from_secs(60))
+        .await
+        .and_then(|out| out.into_success())
+        .map_err(|e| with_cause(format!("restore command failed: {}", e)))?;
+    // `sysupgrade -r` only writes the files. A reboot is needed to use them.
+    match ssh::exec(&handle, "reboot", Duration::from_secs(20)).await {
+        Ok(out) if matches!(out.exit_code, Some(code) if code != 0) => Err("Config restored, but the reboot failed. Reboot the device manually".to_string()),
+        _ => Ok("Config restored, reboot sent".to_string()),
+    }
+}
+
+/// True when the device booted after the moment that lies `elapsed` seconds in the past.
+fn booted_since(proc_uptime: &str, elapsed: Duration) -> bool {
+    proc_uptime
+        .split_whitespace()
+        .next()
+        .and_then(|v| v.parse::<f64>().ok())
+        .is_some_and(|uptime| uptime < elapsed.as_secs_f64())
+}
+
+struct FirmwareTimings {
+    settle: Duration,
+    back_online: Duration,
 }
 
 async fn execute_update_firmware(
     target_item: String,
     host: String,
-    port_to_use: String,
+    port: u16,
     params: Arc<JobParams>,
     is_running: Arc<AtomicBool>,
     tx: broadcast::Sender<String>,
+    timings: FirmwareTimings,
 ) -> DeviceRecord {
-    let firmware_path = match &params.firmware_path {
-        Some(p) if std::path::Path::new(p).exists() => p.clone(),
-        _ => {
-            let _ = tx.send(format!("[ERROR] {} No firmware file uploaded or file not found.", target_item));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Failed".to_string(),
-                details: vec!["No firmware file".to_string()],
-            };
-        }
+    let fw_bytes = match &params.firmware_path {
+        Some(path) => match tokio::fs::read(path).await {
+            Ok(b) if !b.is_empty() => b,
+            Ok(_) => return failed(target_item, vec!["Empty firmware file".to_string()]),
+            Err(e) => return failed(target_item, vec![format!("Read error: {}", e)]),
+        },
+        None => return failed(target_item, vec!["No firmware file".to_string()]),
     };
 
-    let fw_bytes = match tokio::fs::read(&firmware_path).await {
-        Ok(b) if !b.is_empty() => b,
-        Ok(_) => {
-            let _ = tx.send(format!("[ERROR] {} Firmware file is empty.", target_item));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Failed".to_string(),
-                details: vec!["Empty firmware file".to_string()],
-            };
-        }
-        Err(e) => {
-            let _ = tx.send(format!("[ERROR] {} Failed reading firmware file: {}", target_item, e));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Failed".to_string(),
-                details: vec![format!("Read error: {}", e)],
-            };
-        }
-    };
-
-    let port_num = port_to_use.parse::<u16>().unwrap_or(822);
-    let mut found_password = None;
-    let mut session_opt = None;
-
-    let ssh_config = Arc::new(russh::client::Config {
-        inactivity_timeout: Some(Duration::from_secs(60)),
-        ..Default::default()
-    });
-
+    let mut found = None;
+    let mut last_error = "No password given".to_string();
     for pwd in &params.passwords {
         if !is_running.load(Ordering::Relaxed) {
-            break;
+            return failed(target_item, vec!["Cancelled".to_string()]);
         }
-        let _ = tx.send(format!("[DEBUG] {} Testing SSH candidate password ({}) on port {}...", target_item, mask_password(pwd), port_num));
-        let connect_fut = russh::client::connect(ssh_config.clone(), (host.as_str(), port_num), SshClientHandler);
-        match tokio::time::timeout(Duration::from_secs(12), connect_fut).await {
-            Ok(Ok(mut handle)) => {
-                let auth_fut = handle.authenticate_password(&params.username, pwd);
-                match tokio::time::timeout(Duration::from_secs(12), auth_fut).await {
-                    Ok(Ok(true)) => {
-                        found_password = Some(pwd.clone());
-                        session_opt = Some(handle);
-                        let _ = tx.send(format!("[SUCCESS] {} SSH authentication successful.", target_item));
-                        break;
-                    }
-                    _ => {}
-                }
+        let _ = tx.send(format!("[DEBUG] {} Testing SSH candidate password ({}) on port {}...", target_item, mask_password(pwd), port));
+        match ssh::connect(&host, port, &[&params.username], pwd).await {
+            Ok(handle) => {
+                found = Some((pwd.clone(), handle));
+                break;
             }
-            Ok(Err(e)) => {
-                let _ = tx.send(format!("[DEBUG] {} SSH connection error: {}", target_item, e));
-            }
-            Err(_) => {
-                let _ = tx.send(format!("[DEBUG] {} SSH connection timed out on port {}.", target_item, port_num));
-            }
+            Err(e) => last_error = e,
         }
     }
-
-    let (active_pwd, session) = match (found_password, session_opt) {
-        (Some(pwd), Some(sess)) => (pwd, sess),
-        _ => {
-            let _ = tx.send(format!("[ERROR] {} SSH authentication failed for all passwords on port {}.", target_item, port_num));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Failed".to_string(),
-                details: vec!["SSH Auth Failed (Wrong Password)".to_string()],
-            };
-        }
+    let Some((active_pwd, session)) = found else {
+        let _ = tx.send(format!("[ERROR] {} SSH login failed: {}", target_item, last_error));
+        return failed(target_item, vec![format!("SSH login failed: {}", last_error)]);
     };
+    let _ = tx.send(format!("[SUCCESS] {} SSH authentication successful.", target_item));
 
-    let _ = tx.send(format!("[INFO] {} Starting firmware upload ({} bytes)...", target_item, fw_bytes.len()));
-
-    let channel = match session.channel_open_session().await {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = tx.send(format!("[ERROR] {} Failed opening SSH channel: {}", target_item, e));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Failed".to_string(),
-                details: vec![active_pwd, format!("SSH channel error: {}", e)],
-            };
+    match flash_firmware(&target_item, &host, port, &session, &active_pwd, &fw_bytes, &params.username, &is_running, &tx, timings).await {
+        Ok(msg) => {
+            let _ = tx.send(format!("[SUCCESS] {} {}", target_item, msg));
+            succeeded(target_item, vec![active_pwd, msg])
         }
-    };
-
-    if let Err(e) = channel.exec(true, "cat > /tmp/firmware.bin").await {
-        let _ = tx.send(format!("[ERROR] {} Failed executing upload receiver: {}", target_item, e));
-        return DeviceRecord {
-            ip: target_item,
-            status: "Failed".to_string(),
-            details: vec![active_pwd, format!("Upload exec error: {}", e)],
-        };
+        Err(msg) => {
+            let _ = tx.send(format!("[ERROR] {} {}", target_item, msg));
+            failed(target_item, vec![active_pwd, msg])
+        }
     }
+}
 
-    let mut stream = channel.into_stream();
-    let total_bytes = fw_bytes.len();
-    let chunk_size = 64 * 1024;
-    let mut sent_bytes = 0usize;
+#[allow(clippy::too_many_arguments)]
+async fn flash_firmware(
+    label: &str,
+    host: &str,
+    port: u16,
+    session: &SshHandle,
+    password: &str,
+    firmware: &[u8],
+    username: &str,
+    is_running: &AtomicBool,
+    tx: &broadcast::Sender<String>,
+    timings: FirmwareTimings,
+) -> Result<String, String> {
+    use sha2::Digest;
+    const IMAGE: &str = "/tmp/firmware.bin";
+    let short = Duration::from_secs(30);
+
+    let version_before = ssh::exec(session, "cat /etc/version", short).await?.into_success().map(|v| v.trim().to_string()).unwrap_or_default();
+    let _ = tx.send(format!("[INFO] {} Starting firmware upload ({} bytes)...", label, firmware.len()));
+
     let mut last_percent = usize::MAX;
-
-    let _ = tx.send(format!("SCP_PROG:{}|[INFO] {} Uploading: [--------------------] 0%", target_item, target_item));
-
-    while sent_bytes < total_bytes {
-        if !is_running.load(Ordering::Relaxed) {
-            let _ = tx.send(format!("[ERROR] {} Firmware upload cancelled by user.", target_item));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Failed".to_string(),
-                details: vec![active_pwd, "Cancelled by user".to_string()],
-            };
-        }
-        let next_chunk = std::cmp::min(chunk_size, total_bytes - sent_bytes);
-        if let Err(e) = stream.write_all(&fw_bytes[sent_bytes..sent_bytes + next_chunk]).await {
-            let _ = tx.send(format!("[ERROR] {} Stream write error during upload: {}", target_item, e));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Failed".to_string(),
-                details: vec![active_pwd, format!("Upload write error: {}", e)],
-            };
-        }
-        sent_bytes += next_chunk;
-        let percent = ((sent_bytes as f64 / total_bytes as f64) * 100.0).round() as usize;
-        if percent != last_percent && (percent % 5 == 0 || percent == 100) {
+    ssh::upload(session, IMAGE, firmware, |sent| {
+        let percent = sent * 100 / firmware.len();
+        if percent != last_percent && percent.is_multiple_of(5) {
             last_percent = percent;
-            let filled = (percent * 20) / 100;
+            let filled = percent / 5;
             let bar = format!("{}{}", "=".repeat(filled), "-".repeat(20 - filled));
-            let _ = tx.send(format!("SCP_PROG:{}|[INFO] {} Uploading: [{}] {}%", target_item, target_item, bar, percent));
+            let _ = tx.send(format!("SCP_PROG:{}|[INFO] {} Uploading: [{}] {}%", label, label, bar, percent));
         }
+        is_running.load(Ordering::Relaxed)
+    })
+    .await?;
+
+    let expected: String = sha2::Sha256::digest(firmware).iter().map(|b| format!("{:02x}", b)).collect();
+    let checksum = ssh::exec(session, &format!("sha256sum {}", IMAGE), Duration::from_secs(60)).await?.into_success().map_err(|e| format!("Cannot verify the upload: {}", e))?;
+    if checksum.split_whitespace().next() != Some(expected.as_str()) {
+        return Err("Uploaded firmware is corrupted (checksum mismatch). Not flashed".to_string());
+    }
+    ssh::exec(session, &format!("sysupgrade -T {}", IMAGE), Duration::from_secs(90))
+        .await?
+        .into_success()
+        .map_err(|e| format!("Device rejected this firmware file. Not flashed: {}", e))?;
+    if !is_running.load(Ordering::Relaxed) {
+        return Err("Cancelled before flashing. Device unchanged".to_string());
     }
 
-    let _ = stream.flush().await;
-    let _ = stream.shutdown().await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
-    let _ = tx.send(format!("[INFO] {} Upload successful (100%). Initiating sysupgrade...", target_item));
-
-    let sysup_chan = match session.channel_open_session().await {
-        Ok(c) => c,
-        Err(_) => {
-            let mut handle = match russh::client::connect(ssh_config.clone(), (host.as_str(), port_num), SshClientHandler).await {
-                Ok(h) => h,
-                Err(e) => {
-                    let _ = tx.send(format!("[ERROR] {} Reconnect for sysupgrade failed: {}", target_item, e));
-                    return DeviceRecord {
-                        ip: target_item,
-                        status: "Failed".to_string(),
-                        details: vec![active_pwd, format!("Reconnect error: {}", e)],
-                    };
-                }
-            };
-            let _ = handle.authenticate_password(&params.username, &active_pwd).await;
-            match handle.channel_open_session().await {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = tx.send(format!("[ERROR] {} Channel open for sysupgrade failed: {}", target_item, e));
-                    return DeviceRecord {
-                        ip: target_item,
-                        status: "Failed".to_string(),
-                        details: vec![active_pwd, format!("Sysupgrade channel error: {}", e)],
-                    };
-                }
-            }
+    let _ = tx.send(format!("[INFO] {} Upload verified. Flashing now, do not power off the device...", label));
+    let flash_start = tokio::time::Instant::now();
+    match ssh::exec(session, &format!("sysupgrade {}", IMAGE), Duration::from_secs(90)).await {
+        Ok(out) if matches!(out.exit_code, Some(code) if code != 0) => {
+            return Err(format!("sysupgrade failed: {}", out.into_success().unwrap_err()));
         }
-    };
-
-    let _ = tx.send(format!("[INFO] {} Executing 'sysupgrade /tmp/firmware.bin' on remote system...", target_item));
-    let _ = sysup_chan.exec(true, "sysupgrade /tmp/firmware.bin").await;
-
-    let mut reader = sysup_chan.into_stream();
-    let mut read_buf = [0u8; 1024];
-    let start_flashing = tokio::time::Instant::now();
-
-    loop {
-        let read_fut = reader.read(&mut read_buf);
-        match tokio::time::timeout(Duration::from_secs(5), read_fut).await {
-            Ok(Ok(n)) if n > 0 => {
-                let out = String::from_utf8_lossy(&read_buf[..n]);
-                for line in out.lines() {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty() {
-                        let _ = tx.send(format!("[INFO] {} [sysupgrade] {}", target_item, trimmed));
-                    }
-                }
-            }
-            Ok(Ok(_)) => {
-                let _ = tx.send(format!("[INFO] {} SSH session closed by remote host (kernel rebooting).", target_item));
-                break;
-            }
-            Ok(Err(e)) => {
-                let _ = tx.send(format!("[INFO] {} Connection closed: {}. Device is rebooting.", target_item, e));
-                break;
-            }
-            Err(_) => {
-                if start_flashing.elapsed() > Duration::from_secs(45) {
-                    let _ = tx.send(format!("[INFO] {} sysupgrade process running. Device rebooting...", target_item));
-                    break;
-                }
-            }
-        }
+        // A dropped connection or a timeout is normal here. The reboot check below decides.
+        _ => {}
     }
 
-    let _ = tx.send(format!("[INFO] {} Flashing underway. Waiting for device reboot sequence...", target_item));
-    tokio::time::sleep(Duration::from_secs(15)).await;
-
-    let reboot_start = tokio::time::Instant::now();
-    let mut rebooted = false;
-
-    while reboot_start.elapsed() < Duration::from_secs(120) {
+    let _ = tx.send(format!("[INFO] {} Waiting for the device to reboot...", label));
+    tokio::time::sleep(timings.settle).await;
+    let mut seen = "device did not come back online";
+    while flash_start.elapsed() < timings.back_online {
         if !is_running.load(Ordering::Relaxed) {
-            break;
+            return Err("Cancelled while flashing. Result unknown, check the device".to_string());
         }
-        let elapsed_sec = reboot_start.elapsed().as_secs();
-        if is_reachable(&host).await {
-            let _ = tx.send(format!("[SUCCESS] {} Device rebooted successfully and is back online ({}s).", target_item, elapsed_sec));
-            rebooted = true;
-            break;
-        } else {
-            let _ = tx.send(format!("[INFO] {} Reboot in progress ({}s elapsed)... Waiting for ping response.", target_item, elapsed_sec));
-            tokio::time::sleep(Duration::from_secs(5)).await;
+        if is_port_open(host, port, 1500).await {
+            seen = "device is online, but SSH login failed";
+            if let Ok(handle) = ssh::connect(host, port, &[username], password).await {
+                seen = "device did not reboot";
+                let uptime = ssh::exec(&handle, "cat /proc/uptime", short).await.and_then(|o| o.into_success()).unwrap_or_default();
+                if booted_since(&uptime, flash_start.elapsed()) {
+                    let after = ssh::exec(&handle, "cat /etc/version", short).await.and_then(|o| o.into_success()).unwrap_or_default().trim().to_string();
+                    return match (version_before.as_str(), after.as_str()) {
+                        (_, "") => Err("Device rebooted, but its firmware version could not be read".to_string()),
+                        (before, now) if before == now => Ok(format!("Device rebooted. Version unchanged ({}), correct only if the file is the same version", now)),
+                        (before, now) => Ok(format!("Firmware updated: {} -> {}", if before.is_empty() { "unknown" } else { before }, now)),
+                    };
+                }
+            }
         }
+        let _ = tx.send(format!("[INFO] {} Waiting for reboot ({}s elapsed)...", label, flash_start.elapsed().as_secs()));
+        tokio::time::sleep(Duration::from_secs(5)).await;
     }
-
-    if !rebooted {
-        let _ = tx.send(format!("[INFO] {} Timeout waiting for ICMP reply. Flashing and reboot command dispatched.", target_item));
-    }
-
-    let _ = tx.send(format!("[SUCCESS] {} Firmware upgrade sequence completed. Done.", target_item));
-
-    DeviceRecord {
-        ip: target_item,
-        status: "Success".to_string(),
-        details: vec![active_pwd, "Firmware updated. Device rebooted.".to_string()],
-    }
+    Err(format!("Flash not confirmed after {}s: {}. Check it before retrying", timings.back_online.as_secs(), seen))
 }
 
 pub async fn execute_device_task(
@@ -615,59 +910,53 @@ pub async fn execute_device_task(
         };
     }
 
-    let (host, explicit_port) = if target_item.contains(':') {
-        let parts: Vec<&str> = target_item.split(':').collect();
-        (parts[0].to_string(), Some(parts[1].to_string()))
-    } else {
-        (target_item.clone(), None)
+    let (host, explicit_port) = match parse_target(&target_item) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            let _ = tx.send(format!("[ERROR] {} {}. Skipping.", target_item, e));
+            return failed(target_item, vec![e]);
+        }
     };
 
     let is_ap = params.device_type == "ap"
         || matches!(params.mode.as_str(), "check_wifi" | "add_mac" | "extract_data_ap");
 
-    let port_to_use = explicit_port.unwrap_or_else(|| {
-        if is_ap && params.port.trim().is_empty() {
-            "6443".to_string()
-        } else {
-            params.port.clone()
-        }
-    });
-    let port_num = port_to_use.parse::<u16>().unwrap_or(if is_ap { 6443 } else { 443 });
-    let mut base_url = format!("https://{}:{}", host, port_to_use);
+    let configured_port = params.port.trim();
+    let port_num = match explicit_port {
+        Some(p) => p,
+        None if is_ap && configured_port.is_empty() => 6443,
+        None => match configured_port.parse::<u16>() {
+            Ok(p) if p > 0 => p,
+            _ => {
+                let _ = tx.send(format!("[ERROR] {} Invalid port '{}'. Skipping.", target_item, configured_port));
+                return failed(target_item, vec![format!("Invalid port '{}'", configured_port)]);
+            }
+        },
+    };
+    let mut base_url = if port_num == 80 {
+        format!("http://{}:80", host)
+    } else {
+        format!("https://{}:{}", host, port_num)
+    };
 
-    let is_bundle = params.mode == "bundle_check" || params.mode == "reconnect_rms_bundle";
-    let is_firmware = params.mode == "update_firmware";
-
-    if is_firmware {
-        if !is_port_open(&host, port_num, 750).await && !is_port_open(&host, 22, 500).await {
-            let _ = tx.send(format!("[ERROR] {} SSH port unreachable. Skipping.", target_item));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Failed".to_string(),
-                details: vec!["SSH Unreachable".to_string()],
-            };
+    if params.mode == "update_firmware" {
+        if !is_port_open(&host, port_num, 3000).await {
+            let _ = tx.send(format!("[ERROR] {} SSH port {} unreachable. Skipping.", target_item, port_num));
+            return failed(target_item, vec!["SSH Unreachable".to_string()]);
         }
-        return execute_update_firmware(
-            target_item,
-            host,
-            port_to_use,
-            params,
-            is_running,
-            tx,
-        ).await;
+        let timings = FirmwareTimings { settle: Duration::from_secs(20), back_online: Duration::from_secs(420) };
+        return execute_update_firmware(target_item, host, port_num, params, is_running, tx, timings).await;
     }
 
     let mut port_active = is_port_open(&host, port_num, 1000).await;
-    if !port_active && !is_bundle && !is_ap && port_num != 6443 {
-        if is_port_open(&host, 443, 500).await {
-            base_url = format!("https://{}:443", host);
-            port_active = true;
-        } else if is_port_open(&host, 8443, 500).await {
-            base_url = format!("https://{}:8443", host);
-            port_active = true;
-        } else if is_port_open(&host, 80, 500).await {
-            base_url = format!("http://{}:80", host);
-            port_active = true;
+    if !port_active && allows_port_fallback(&params.mode, explicit_port.is_some(), is_ap) {
+        for (scheme, port) in [("https", 443), ("https", 8443), ("http", 80)] {
+            if is_port_open(&host, port, 500).await {
+                let _ = tx.send(format!("[INFO] {} Port {} is closed. Reading from port {} instead.", target_item, port_num, port));
+                base_url = format!("{}://{}:{}", scheme, host, port);
+                port_active = true;
+                break;
+            }
         }
     }
 
@@ -713,6 +1002,15 @@ pub async fn execute_device_task(
     };
 
     let mode = params.mode.as_str();
+    let session = Session {
+        client,
+        host: &host,
+        base_url: &base_url,
+        api_url: &api_url,
+        token: &token,
+        is_ubus,
+    };
+    let ssh_port = if params.ssh_port == 0 { 22 } else { params.ssh_port };
 
     if mode == "verify" {
         let _ = tx.send(format!("[SUCCESS] {} Password verified ({}).", target_item, mask_password(&active_pwd)));
@@ -740,100 +1038,15 @@ pub async fn execute_device_task(
         }
 
         let _ = tx.send(format!("[INFO] {} Standardizing password...", target_item));
-
-        let mut user_id = params.username.clone();
-        if !is_ubus && !api_url.is_empty() {
-            let users_url = format!("{}/users/config", api_url);
-            if let Ok(res) = client.get(&users_url).bearer_auth(&token).send().await {
-                if let Ok(val) = res.json::<Value>().await {
-                    if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
-                        for u in arr {
-                            if u.get("username").and_then(|v| v.as_str()) == Some(&params.username) {
-                                if let Some(id) = u.get("id").and_then(|v| v.as_str()) {
-                                    user_id = id.to_string();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
+        return match standardize_password(&session, &params.username, &active_pwd, &target_standard_pwd, ssh_port, &tx, &target_item).await {
+            Ok(()) => {
+                let _ = tx.send(format!("[SUCCESS] {} New password verified by login.", target_item));
+                succeeded(target_item, vec![active_pwd, target_standard_pwd, "Standardized and verified".to_string()])
             }
-        }
-
-        let mut changed = false;
-        let mut err_detail = String::new();
-
-        if !is_ubus && !api_url.is_empty() {
-            let update_url = format!("{}/users/config/{}", api_url, user_id);
-            let payload = json!({
-                "data": {
-                    "current_password": active_pwd,
-                    "password": target_standard_pwd,
-                    "password_confirm": target_standard_pwd
-                }
-            });
-            if let Ok(put_res) = client.put(&update_url).bearer_auth(&token).json(&payload).send().await {
-                if put_res.status().is_success() {
-                    changed = true;
-                } else {
-                    err_detail = format!("REST HTTP {}", put_res.status().as_u16());
-                }
+            Err(e) => {
+                let _ = tx.send(format!("[ERROR] {} Failed to standardize password: {}", target_item, e));
+                failed(target_item, vec![active_pwd, target_standard_pwd, e])
             }
-        }
-
-        if !changed && is_ubus {
-            let escaped_pwd = shell_escape_single_quoted(&target_standard_pwd);
-            let escaped_user = shell_escape_single_quoted(&params.username);
-            let ubus_cmd = format!("(printf '%s\\n' {0}; sleep 1; printf '%s\\n' {0}) | passwd {1}", escaped_pwd, escaped_user);
-            let out = run_ubus_cmd(client, &base_url, &token, "ash", &["-c", &ubus_cmd]).await;
-            if !out.to_lowercase().contains("error") {
-                changed = true;
-            } else {
-                err_detail = out;
-            }
-        }
-
-        if !changed {
-            let ssh_config = Arc::new(russh::client::Config {
-                inactivity_timeout: Some(Duration::from_secs(15)),
-                ..Default::default()
-            });
-            let ssh_port = if params.ssh_port == 0 { 22 } else { params.ssh_port };
-            if let Ok(Ok(mut handle)) = tokio::time::timeout(
-                Duration::from_secs(8),
-                russh::client::connect(ssh_config, (host.as_str(), ssh_port), SshClientHandler)
-            ).await {
-                if let Ok(Ok(true)) = tokio::time::timeout(
-                    Duration::from_secs(8),
-                    handle.authenticate_password("root", &active_pwd)
-                ).await {
-                    if let Ok(channel) = handle.channel_open_session().await {
-                        let escaped_pwd = shell_escape_single_quoted(&target_standard_pwd);
-                        let escaped_user = shell_escape_single_quoted(&params.username);
-                        let cmd = format!("(printf '%s\\n' {0}; sleep 1; printf '%s\\n' {0}) | passwd {1}", escaped_pwd, escaped_user);
-                        if channel.exec(true, cmd.as_str()).await.is_ok() {
-                            changed = true;
-                        }
-                    }
-                }
-            }
-        }
-
-        if changed {
-            tokio::time::sleep(Duration::from_millis(1000)).await;
-            let _ = tx.send(format!("[SUCCESS] {} Password successfully standardized.", target_item));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Success".to_string(),
-                details: vec![active_pwd, target_standard_pwd, "Standardized successfully".to_string()],
-            };
-        }
-
-        let _ = tx.send(format!("[ERROR] {} Failed to standardize password: {}", target_item, err_detail));
-        return DeviceRecord {
-            ip: target_item,
-            status: "Failed".to_string(),
-            details: vec![active_pwd, "-".to_string(), format!("Failed: {}", err_detail)],
         };
     }
 
@@ -882,7 +1095,7 @@ pub async fn execute_device_task(
         }
 
         if backup_bytes.is_empty() && is_ubus {
-            let _ = run_ubus_cmd(client, &base_url, &token, "sysupgrade", &["-b", "/tmp/backup.tar.gz"]).await;
+            let _ = ubus_read(client, &base_url, &token, "sysupgrade", &["-b", "/tmp/backup.tar.gz"]).await;
             tokio::time::sleep(Duration::from_millis(1500)).await;
 
             let read_payload = json!({
@@ -907,7 +1120,7 @@ pub async fn execute_device_task(
             }
 
             if backup_bytes.is_empty() {
-                let b64_res = run_ubus_cmd(client, &base_url, &token, "base64", &["/tmp/backup.tar.gz"]).await;
+                let b64_res = ubus_read(client, &base_url, &token, "base64", &["/tmp/backup.tar.gz"]).await;
                 if !b64_res.is_empty() && b64_res != "N/A" {
                     let clean: String = b64_res.chars().filter(|c| !c.is_whitespace()).collect();
                     if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&clean) {
@@ -919,7 +1132,7 @@ pub async fn execute_device_task(
             }
 
             if backup_bytes.is_empty() {
-                let b64_res2 = run_ubus_cmd(client, &base_url, &token, "sh", &["-c", "base64 /tmp/backup.tar.gz || openssl enc -base64 -in /tmp/backup.tar.gz"]).await;
+                let b64_res2 = ubus_read(client, &base_url, &token, "sh", &["-c", "base64 /tmp/backup.tar.gz || openssl enc -base64 -in /tmp/backup.tar.gz"]).await;
                 if !b64_res2.is_empty() && b64_res2 != "N/A" {
                     let clean: String = b64_res2.chars().filter(|c| !c.is_whitespace()).collect();
                     if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&clean) {
@@ -943,48 +1156,31 @@ pub async fn execute_device_task(
                 }
             }
 
-            let _ = run_ubus_cmd(client, &base_url, &token, "rm", &["-f", "/tmp/backup.tar.gz"]).await;
+            let _ = ubus_read(client, &base_url, &token, "rm", &["-f", "/tmp/backup.tar.gz"]).await;
         }
 
         if backup_bytes.is_empty() {
-            let ssh_config = Arc::new(russh::client::Config {
-                inactivity_timeout: Some(Duration::from_secs(30)),
-                ..Default::default()
-            });
-            let ssh_port = if params.ssh_port == 0 { 22 } else { params.ssh_port };
-            if let Ok(Ok(mut handle)) = tokio::time::timeout(
-                Duration::from_secs(5),
-                russh::client::connect(ssh_config.clone(), (host.as_str(), ssh_port), SshClientHandler)
-            ).await {
-                let ssh_users = if params.username.is_empty() || params.username == "admin" {
-                    vec!["root", "admin"]
-                } else {
-                    vec![params.username.as_str(), "root", "admin"]
-                };
-                let mut authenticated = false;
-                for u in ssh_users {
-                    if let Ok(Ok(true)) = tokio::time::timeout(
-                        Duration::from_secs(4),
-                        handle.authenticate_password(u, &active_pwd)
-                    ).await {
-                        authenticated = true;
-                        break;
-                    }
-                }
-                if authenticated {
-                    if let Ok(channel) = handle.channel_open_session().await {
-                        if channel.exec(true, "sysupgrade -b /tmp/backup_ssh.tar.gz && base64 /tmp/backup_ssh.tar.gz && rm -f /tmp/backup_ssh.tar.gz").await.is_ok() {
-                            let mut stream = channel.into_stream();
-                            let mut b64_ssh = String::new();
-                            let _ = stream.read_to_string(&mut b64_ssh).await;
-                            let clean: String = b64_ssh.chars().filter(|c| !c.is_whitespace()).collect();
-                            if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&clean) {
-                                if is_valid_gzip(&decoded) {
-                                    backup_bytes = decoded;
-                                }
-                            }
+            let users: &[&str] = if params.username.is_empty() || matches!(params.username.as_str(), "admin" | "root") {
+                &["root", "admin"]
+            } else {
+                &[params.username.as_str(), "root", "admin"]
+            };
+            let command = "sysupgrade -b /tmp/backup_ssh.tar.gz && base64 /tmp/backup_ssh.tar.gz && rm -f /tmp/backup_ssh.tar.gz";
+            let result = match session.matching_ssh(ssh_port, users, &active_pwd).await {
+                Ok(handle) => ssh::exec(&handle, command, Duration::from_secs(45)).await.and_then(|o| o.into_success()),
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok(encoded) => {
+                    let clean: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
+                    if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&clean) {
+                        if is_valid_gzip(&decoded) {
+                            backup_bytes = decoded;
                         }
                     }
+                }
+                Err(e) => {
+                    let _ = tx.send(format!("[INFO] {} SSH backup not possible: {}", target_item, e));
                 }
             }
         }
@@ -1043,73 +1239,15 @@ pub async fn execute_device_task(
         };
 
         let _ = tx.send(format!("[INFO] {} Uploading configuration backup ({} bytes)...", target_item, backup_bytes.len()));
-        let mut restored = false;
-
-        if !is_ubus && !api_url.is_empty() {
-            let upload_url = format!("{}/backup/actions/upload", api_url);
-            let part = reqwest::multipart::Part::bytes(backup_bytes.clone())
-                .file_name("backup.tar.gz")
-                .mime_str("application/x-targz")
-                .unwrap_or_else(|_| reqwest::multipart::Part::bytes(backup_bytes.clone()));
-            let form = reqwest::multipart::Form::new().part("file", part);
-
-            if let Ok(res) = client.post(&upload_url).bearer_auth(&token).multipart(form).send().await {
-                if res.status().is_success() {
-                    let apply_url = format!("{}/backup/actions/apply", api_url);
-                    if let Ok(apply_res) = client.post(&apply_url).bearer_auth(&token).json(&json!({})).send().await {
-                        if apply_res.status().is_success() {
-                            restored = true;
-                        }
-                    }
-                }
+        return match restore_backup(&session, &backup_bytes, &active_pwd, ssh_port, &tx, &target_item).await {
+            Ok(msg) => {
+                let _ = tx.send(format!("[SUCCESS] {} {}.", target_item, msg));
+                succeeded(target_item, vec![msg])
             }
-        }
-
-        if !restored {
-            let ssh_config = Arc::new(russh::client::Config {
-                inactivity_timeout: Some(Duration::from_secs(30)),
-                ..Default::default()
-            });
-            let ssh_port = if params.ssh_port == 0 { 22 } else { params.ssh_port };
-            if let Ok(Ok(mut handle)) = tokio::time::timeout(
-                Duration::from_secs(10),
-                russh::client::connect(ssh_config, (host.as_str(), ssh_port), SshClientHandler)
-            ).await {
-                if let Ok(Ok(true)) = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    handle.authenticate_password("root", &active_pwd)
-                ).await {
-                    if let Ok(channel) = handle.channel_open_session().await {
-                        if channel.exec(true, "cat > /tmp/restore_backup.tar.gz").await.is_ok() {
-                            let mut stream = channel.into_stream();
-                            if stream.write_all(&backup_bytes).await.is_ok() {
-                                let _ = stream.flush().await;
-                                let _ = stream.shutdown().await;
-                                if let Ok(sysup_chan) = handle.channel_open_session().await {
-                                    let _ = sysup_chan.exec(true, "sysupgrade -r /tmp/restore_backup.tar.gz").await;
-                                    restored = true;
-                                }
-                            }
-                        }
-                    }
-                }
+            Err(e) => {
+                let _ = tx.send(format!("[ERROR] {} Restore failed: {}", target_item, e));
+                failed(target_item, vec![e])
             }
-        }
-
-        if restored {
-            let _ = tx.send(format!("[SUCCESS] {} Backup applied successfully. Device rebooting...", target_item));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Success".to_string(),
-                details: vec!["Config restored & applying".to_string()],
-            };
-        }
-
-        let _ = tx.send(format!("[ERROR] {} Failed to restore backup archive.", target_item));
-        return DeviceRecord {
-            ip: target_item,
-            status: "Failed".to_string(),
-            details: vec!["Restore failed".to_string()],
         };
     }
 
@@ -1118,8 +1256,8 @@ pub async fn execute_device_task(
         let mut sn = "N/A".to_string();
         let mut mac = "N/A".to_string();
         if is_ubus {
-            sn = run_ubus_cmd(client, &base_url, &token, "mnf_info", &["-s"]).await;
-            mac = run_ubus_cmd(client, &base_url, &token, "mnf_info", &["-m"]).await;
+            sn = ubus_read(client, &base_url, &token, "mnf_info", &["-s"]).await;
+            mac = ubus_read(client, &base_url, &token, "mnf_info", &["-m"]).await;
         } else {
             let status_url = format!("{}/system/device/status", api_url);
             if let Ok(res) = client.get(&status_url).bearer_auth(&token).send().await {
@@ -1128,6 +1266,10 @@ pub async fn execute_device_task(
                     mac = val.pointer("/data/mnfinfo/mac").and_then(|v| v.as_str()).unwrap_or("N/A").to_string();
                 }
             }
+        }
+        if [&sn, &mac].iter().all(|v| known(v).is_none()) {
+            let _ = tx.send(format!("[ERROR] {} Logged in, but device information could not be read.", target_item));
+            return failed(target_item, vec!["Device information could not be read".to_string()]);
         }
         let _ = tx.send(format!("[SUCCESS] {} SN: {}, MAC: {}, Password: {}.", target_item, sn, mac, mask_password(&active_pwd)));
         return DeviceRecord {
@@ -1140,7 +1282,13 @@ pub async fn execute_device_task(
     if mode == "check_wifi" {
         let _ = tx.send(format!("[INFO] {} Pulling Wi-Fi interfaces and MAC filters...", target_item));
         if is_ubus {
-            let (ssids, mac_str) = extract_ubus_wifi(client, &base_url, &token).await;
+            let (ssids, mac_str) = match extract_ubus_wifi(client, &base_url, &token).await {
+                Ok(wifi) => wifi,
+                Err(e) => {
+                    let _ = tx.send(format!("[ERROR] {} {}", target_item, e));
+                    return failed(target_item, vec![e]);
+                }
+            };
             let _ = tx.send(format!("[SUCCESS] {} Extracted {} SSIDs via UBUS.", target_item, ssids.len() / 2));
             let mut det = vec![mac_str];
             det.extend(ssids);
@@ -1176,11 +1324,11 @@ pub async fn execute_device_task(
         let _ = tx.send(format!("[INFO] {} Extracting MAC addresses from Access Point...", target_item));
         let mut all_macs = Vec::new();
         if is_ubus {
-            let dev_mac = run_ubus_cmd(client, &base_url, &token, "mnf_info", &["-m"]).await;
+            let dev_mac = ubus_read(client, &base_url, &token, "mnf_info", &["-m"]).await;
             if dev_mac != "N/A" && !dev_mac.is_empty() {
                 all_macs.push(dev_mac);
             }
-            let (_, wifi_macs_str) = extract_ubus_wifi(client, &base_url, &token).await;
+            let wifi_macs_str = extract_ubus_wifi(client, &base_url, &token).await.map(|w| w.1).unwrap_or_default();
             for m in wifi_macs_str.lines() {
                 let clean = m.trim().to_uppercase();
                 if !clean.is_empty() && clean != "NONE" && !all_macs.contains(&clean) {
@@ -1235,169 +1383,53 @@ pub async fn execute_device_task(
             };
         }
 
-        let _ = tx.send(format!("[INFO] {} Injecting {} MAC addresses into whitelist...", target_item, params.mac_addresses.len()));
-        if is_ubus {
-            let wireless = run_ubus_cmd(client, &base_url, &token, "cat", &["/etc/config/wireless"]).await;
-            let count = wireless.matches("config wifi-iface").count();
-            if count == 0 {
-                return DeviceRecord {
-                    ip: target_item,
-                    status: "Failed".to_string(),
-                    details: vec!["No wifi interfaces found".to_string()],
-                };
-            }
-            for i in 0..count {
-                let filter_key = format!("wireless.@wifi-iface[{}].macfilter=allow", i);
-                let list_key = format!("wireless.@wifi-iface[{}].maclist", i);
-                run_ubus_cmd(client, &base_url, &token, "uci", &["set", &filter_key]).await;
-                let existing_raw = run_ubus_cmd(client, &base_url, &token, "uci", &["-q", "get", &list_key]).await;
-                let existing_macs: Vec<String> = existing_raw
-                    .split_whitespace()
-                    .map(|s| s.trim().to_uppercase())
-                    .collect();
-                for mac in &params.mac_addresses {
-                    let clean_mac = mac.trim().to_uppercase();
-                    if !clean_mac.is_empty() && !existing_macs.contains(&clean_mac) {
-                        let add_key = format!("wireless.@wifi-iface[{}].maclist={}", i, clean_mac);
-                        run_ubus_cmd(client, &base_url, &token, "uci", &["add_list", &add_key]).await;
-                    }
+        let mut macs = Vec::new();
+        for raw in &params.mac_addresses {
+            match normalize_mac(raw) {
+                Some(mac) if !macs.contains(&mac) => macs.push(mac),
+                Some(_) => {}
+                None => {
+                    let _ = tx.send(format!("[ERROR] {} Invalid MAC address '{}'. Nothing was changed.", target_item, raw));
+                    return failed(target_item, vec![format!("Invalid MAC address '{}'", raw)]);
                 }
             }
-            run_ubus_cmd(client, &base_url, &token, "uci", &["commit", "wireless"]).await;
-            run_ubus_cmd(client, &base_url, &token, "ash", &["-c", "/sbin/wifi reload &"]).await;
-            let _ = tx.send(format!("[SUCCESS] {} Whitelist updated on {} UBUS AP interfaces.", target_item, count));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Success".to_string(),
-                details: vec![params.mac_addresses.join("\n"), format!("Injected to {} AP interfaces", count)],
-            };
-        } else {
-            let wifi_url = format!("{}/wireless/interfaces/config", api_url);
-            if let Ok(res) = client.get(&wifi_url).bearer_auth(&token).send().await {
-                if let Ok(val) = res.json::<Value>().await {
-                    if let Some(interfaces) = val.get("data").and_then(|v| v.as_array()) {
-                        let mut success_count = 0;
-                        for iface in interfaces {
-                            if let Some(id) = iface.get("id").and_then(|v| v.as_str()) {
-                                let detail_url = format!("{}/wireless/interfaces/config/{}", api_url, id);
-                                let iface_detail = if let Ok(detail_res) = client.get(&detail_url).bearer_auth(&token).send().await {
-                                    detail_res.json::<Value>().await.ok().and_then(|v| v.get("data").cloned()).unwrap_or_else(|| iface.clone())
-                                } else {
-                                    iface.clone()
-                                };
-                                let mut current_macs: Vec<String> = Vec::new();
-                                if let Some(maclist_val) = iface_detail.get("maclist") {
-                                    if let Some(arr) = maclist_val.as_array() {
-                                        for m in arr {
-                                            if let Some(s) = m.as_str() {
-                                                let clean = s.trim().to_uppercase();
-                                                if !clean.is_empty() && !current_macs.contains(&clean) {
-                                                    current_macs.push(clean);
-                                                }
-                                            }
-                                        }
-                                    } else if let Some(s) = maclist_val.as_str() {
-                                        for item in s.split(|c| c == ' ' || c == ',' || c == '\n' || c == ';') {
-                                            let clean = item.trim().to_uppercase();
-                                            if !clean.is_empty() && !current_macs.contains(&clean) {
-                                                current_macs.push(clean);
-                                            }
-                                        }
-                                    }
-                                }
-                                for m in &params.mac_addresses {
-                                    let clean = m.trim().to_uppercase();
-                                    if !clean.is_empty() && !current_macs.contains(&clean) {
-                                        current_macs.push(clean);
-                                    }
-                                }
-                                let update_url = format!("{}/wireless/interfaces/config/{}", api_url, id);
-                                let payload = json!({
-                                    "data": {
-                                        "macfilter": "allow",
-                                        "maclist": current_macs
-                                    }
-                                });
-                                if let Ok(put_res) = client.put(&update_url).bearer_auth(&token).json(&payload).send().await {
-                                    if put_res.status().is_success() {
-                                        success_count += 1;
-                                    }
-                                }
-                            }
-                        }
-                        if success_count > 0 || interfaces.is_empty() {
-                            let _ = tx.send(format!("[SUCCESS] {} Whitelist applied to {} SSIDs via REST API.", target_item, success_count));
-                            return DeviceRecord {
-                                ip: target_item,
-                                status: "Success".to_string(),
-                                details: vec![params.mac_addresses.join("\n"), format!("Updated {} SSIDs", success_count)],
-                            };
-                        } else {
-                            let _ = tx.send(format!("[ERROR] {} Failed to update MAC whitelist on any SSID via REST API.", target_item));
-                            return DeviceRecord {
-                                ip: target_item,
-                                status: "Failed".to_string(),
-                                details: vec!["Failed to update wireless interfaces".to_string()],
-                            };
-                        }
-                    }
-                }
-            }
-            let _ = tx.send(format!("[ERROR] {} Failed to query wireless interfaces via REST API.", target_item));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Failed".to_string(),
-                details: vec!["Failed to fetch wireless interfaces".to_string()],
-            };
         }
+
+        let _ = tx.send(format!("[INFO] {} Adding {} MAC addresses to active whitelists...", target_item, macs.len()));
+        return match add_macs(&session, &macs, params.enable_mac_filter).await {
+            Ok(summary) => {
+                let _ = tx.send(format!("[SUCCESS] {} {}", target_item, summary));
+                succeeded(target_item, vec![macs.join("\n"), summary])
+            }
+            Err(e) => {
+                let _ = tx.send(format!("[ERROR] {} {}", target_item, e));
+                failed(target_item, vec![e])
+            }
+        };
     }
 
     if mode == "reboot" {
         let _ = tx.send(format!("[INFO] {} Sending reboot command to device...", target_item));
-        let mut reboot_sent = false;
-
-        if is_ubus {
-            run_ubus_cmd(client, &base_url, &token, "reboot", &[]).await;
-            reboot_sent = true;
-        } else {
-            let reboot_url = format!("{}/system/actions/reboot", api_url);
-            if let Ok(res) = client.post(&reboot_url).bearer_auth(&token).send().await {
-                if res.status().is_success() {
-                    reboot_sent = true;
-                }
+        return match send_reboot(&session, port_num).await {
+            Ok(()) => {
+                let _ = tx.send(format!("[SUCCESS] {} Reboot signal accepted. Device is restarting.", target_item));
+                succeeded(target_item, vec!["Rebooting...".to_string()])
             }
-            if !reboot_sent {
-                let reboot_url2 = format!("{}/actions/reboot", api_url);
-                if let Ok(res) = client.post(&reboot_url2).bearer_auth(&token).send().await {
-                    if res.status().is_success() {
-                        reboot_sent = true;
-                    }
-                }
+            Err(e) => {
+                let _ = tx.send(format!("[ERROR] {} Reboot failed: {}", target_item, e));
+                failed(target_item, vec![format!("Reboot failed: {}", e)])
             }
-        }
-
-        if reboot_sent {
-            let _ = tx.send(format!("[SUCCESS] {} Reboot signal accepted. Device is restarting.", target_item));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Success".to_string(),
-                details: vec!["Rebooting...".to_string()],
-            };
-        } else {
-            let _ = tx.send(format!("[ERROR] {} Failed to transmit reboot command.", target_item));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Failed".to_string(),
-                details: vec!["Reboot signal failed".to_string()],
-            };
-        }
+        };
     }
 
     if mode == "clear_arp" {
         let _ = tx.send(format!("[INFO] {} Clearing DHCP leases and ARP cache via UBUS...", target_item));
-        let cmd = "rm /tmp/dhcp.leases; /etc/init.d/dnsmasq restart; ip -s -s neigh flush all";
+        let cmd = "rm -f /tmp/dhcp.leases && /etc/init.d/dnsmasq restart && ip -s -s neigh flush all";
         if is_ubus {
-            run_ubus_cmd(client, &base_url, &token, "ash", &["-c", cmd]).await;
+            if let Err(e) = session.ubus("ash", &["-c", cmd]).await {
+                let _ = tx.send(format!("[ERROR] {} Clear ARP failed: {}", target_item, e));
+                return failed(target_item, vec![format!("Clear ARP failed: {}", e)]);
+            }
             let _ = tx.send(format!("[SUCCESS] {} ARP cache and DHCP leases flushed.", target_item));
             return DeviceRecord {
                 ip: target_item,
@@ -1416,34 +1448,21 @@ pub async fn execute_device_task(
 
     if mode == "reconnect_rms" || mode == "reconnect_rms_bundle" {
         let _ = tx.send(format!("[INFO] {} Initiating RMS reconnect signal...", target_item));
-        let mut signal_sent = false;
-
-        if is_ubus {
-            run_ubus_cmd(client, &base_url, &token, "/etc/init.d/rms_mqtt", &["restart"]).await;
-            signal_sent = true;
+        let signal = if is_ubus {
+            session.ubus("/etc/init.d/rms_mqtt", &["restart"]).await.map(|_| ())
         } else {
-            let rms_url = format!("{}/rms/actions/connect", api_url);
-            if let Ok(res) = client.post(&rms_url).bearer_auth(&token).send().await {
-                if res.status().is_success() {
-                    signal_sent = true;
-                }
-            }
-        }
-
-        if !signal_sent {
-            let _ = tx.send(format!("[ERROR] {} Failed to transmit RMS reconnect command.", target_item));
-            return DeviceRecord {
-                ip: target_item,
-                status: "Failed".to_string(),
-                details: vec!["RMS reconnect signal failed".to_string()],
-            };
+            rest_result(client.post(format!("{}/rms/actions/connect", api_url)).bearer_auth(&token).send().await).await
+        };
+        if let Err(e) = signal {
+            let _ = tx.send(format!("[ERROR] {} RMS reconnect failed: {}", target_item, e));
+            return failed(target_item, vec![format!("RMS reconnect failed: {}", e)]);
         }
 
         let _ = tx.send(format!("[INFO] {} Reconnect signal transmitted. Waiting 2s to verify RMS state...", target_item));
         tokio::time::sleep(Duration::from_millis(2000)).await;
 
         let status = check_rms_connection_status(client, &base_url, &api_url, &token, is_ubus).await;
-        let _ = tx.send(format!("[SUCCESS] {} Verified RMS Status: '{}'.", target_item, status));
+        let _ = tx.send(format!("[SUCCESS] {} RMS status: '{}'.", target_item, status));
 
         return DeviceRecord {
             ip: target_item,
@@ -1467,14 +1486,14 @@ pub async fn execute_device_task(
         let mut sinr = "N/A".to_string();
 
         if is_ubus {
-            fw = run_ubus_cmd(client, &base_url, &token, "cat", &["/etc/version"]).await;
-            sn = run_ubus_cmd(client, &base_url, &token, "mnf_info", &["-s"]).await;
-            mac = run_ubus_cmd(client, &base_url, &token, "mnf_info", &["-m"]).await;
-            imei = run_ubus_cmd(client, &base_url, &token, "gsmctl", &["-i"]).await;
-            iccid = run_ubus_cmd(client, &base_url, &token, "gsmctl", &["-A", "AT+CCID"]).await.replace("+CCID:", "").trim().to_string();
-            imsi = run_ubus_cmd(client, &base_url, &token, "gsmctl", &["-x"]).await;
-            operator = run_ubus_cmd(client, &base_url, &token, "gsmctl", &["-o"]).await;
-            let signal_raw = run_ubus_cmd(client, &base_url, &token, "gsmctl", &["-q"]).await;
+            fw = ubus_read(client, &base_url, &token, "cat", &["/etc/version"]).await;
+            sn = ubus_read(client, &base_url, &token, "mnf_info", &["-s"]).await;
+            mac = ubus_read(client, &base_url, &token, "mnf_info", &["-m"]).await;
+            imei = ubus_read(client, &base_url, &token, "gsmctl", &["-i"]).await;
+            iccid = ubus_read(client, &base_url, &token, "gsmctl", &["-A", "AT+CCID"]).await.replace("+CCID:", "").trim().to_string();
+            imsi = ubus_read(client, &base_url, &token, "gsmctl", &["-x"]).await;
+            operator = ubus_read(client, &base_url, &token, "gsmctl", &["-o"]).await;
+            let signal_raw = ubus_read(client, &base_url, &token, "gsmctl", &["-q"]).await;
             for line in signal_raw.lines() {
                 if line.contains("RSRP:") { rsrp = line.replace("RSRP:", "").trim().to_string(); }
                 else if line.contains("RSRQ:") { rsrq = line.replace("RSRQ:", "").trim().to_string(); }
@@ -1510,6 +1529,10 @@ pub async fn execute_device_task(
                 }
             }
         }
+        if [&fw, &sn, &mac, &imei].iter().all(|v| known(v).is_none()) {
+            let _ = tx.send(format!("[ERROR] {} Logged in, but device information could not be read.", target_item));
+            return failed(target_item, vec!["Device information could not be read".to_string()]);
+        }
 
         let _ = tx.send(format!("[SUCCESS] {} FW: {}, SN: {}, MAC: {}, IMEI: {}, Operator: {}, RSRP: {}, SINR: {}.", target_item, fw, sn, mac, imei, operator, rsrp, sinr));
         return DeviceRecord {
@@ -1526,9 +1549,9 @@ pub async fn execute_device_task(
         let mut mac = "N/A".to_string();
 
         if is_ubus {
-            fw = run_ubus_cmd(client, &base_url, &token, "cat", &["/etc/version"]).await;
-            sn = run_ubus_cmd(client, &base_url, &token, "mnf_info", &["-s"]).await;
-            mac = run_ubus_cmd(client, &base_url, &token, "mnf_info", &["-m"]).await;
+            fw = ubus_read(client, &base_url, &token, "cat", &["/etc/version"]).await;
+            sn = ubus_read(client, &base_url, &token, "mnf_info", &["-s"]).await;
+            mac = ubus_read(client, &base_url, &token, "mnf_info", &["-m"]).await;
         } else {
             let sys_url = format!("{}/system/device/status", api_url);
             if let Ok(res) = client.get(&sys_url).bearer_auth(&token).send().await {
@@ -1540,8 +1563,19 @@ pub async fn execute_device_task(
             }
         }
 
+        if [&fw, &sn, &mac].iter().all(|v| known(v).is_none()) {
+            let _ = tx.send(format!("[ERROR] {} Logged in, but device information could not be read.", target_item));
+            return failed(target_item, vec!["Device information could not be read".to_string()]);
+        }
+
         let ssids = if is_ubus {
-            let (s, _) = extract_ubus_wifi(client, &base_url, &token).await;
+            let (s, _) = match extract_ubus_wifi(client, &base_url, &token).await {
+                Ok(wifi) => wifi,
+                Err(e) => {
+                    let _ = tx.send(format!("[ERROR] {} {}", target_item, e));
+                    return failed(target_item, vec![e]);
+                }
+            };
             s
         } else {
             match extract_rest_wifi(client, &api_url, &token).await {
@@ -1588,12 +1622,13 @@ pub async fn run_automation_sequence(
     let mut worker_handles = Vec::with_capacity(num_workers);
 
     let password_count = params.passwords.len().max(1) as u64;
-    let task_timeout = if params.mode == "update_firmware" {
-        Duration::from_secs(300)
-    } else if params.mode == "restore_config" || params.mode == "backup_config" {
-        Duration::from_secs(60.max(password_count * 20))
-    } else {
-        Duration::from_secs(30.max(password_count * 15))
+    let task_timeout = match params.mode.as_str() {
+        // Longer than every inner limit together, so a device is never abandoned while flashing.
+        "update_firmware" => Duration::from_secs(3600),
+        "restore_config" => Duration::from_secs(420),
+        "backup_config" => Duration::from_secs(120.max(password_count * 20)),
+        "standardize" | "add_mac" => Duration::from_secs(120.max(password_count * 15)),
+        _ => Duration::from_secs(45.max(password_count * 15)),
     };
 
     for _ in 0..num_workers {
@@ -1837,38 +1872,21 @@ pub async fn reboot_device_direct(
     default_port: &str,
     tx: broadcast::Sender<String>,
 ) -> Result<String, String> {
-    let (host, explicit_port) = if target_item.contains(':') {
-        let parts: Vec<&str> = target_item.split(':').collect();
-        (parts[0].to_string(), Some(parts[1].to_string()))
-    } else {
-        (target_item.clone(), None)
+    let (host, explicit_port) = parse_target(&target_item)?;
+    let port_num = match explicit_port {
+        Some(p) => p,
+        None => default_port.trim().parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| format!("Invalid port '{}'", default_port))?,
     };
-
-    let port_to_use = explicit_port.unwrap_or_else(|| default_port.to_string());
-    let port_num = port_to_use.parse::<u16>().unwrap_or(443);
-    let mut base_url = if port_num == 80 {
+    let base_url = if port_num == 80 {
         format!("http://{}:80", host)
     } else {
-        format!("https://{}:{}", host, port_to_use)
+        format!("https://{}:{}", host, port_num)
     };
 
-    let mut port_active = is_port_open(&host, port_num, 2500).await;
-    if !port_active && port_num != 6443 {
-        if is_port_open(&host, 443, 1000).await {
-            base_url = format!("https://{}:443", host);
-            port_active = true;
-        } else if is_port_open(&host, 8443, 1000).await {
-            base_url = format!("https://{}:8443", host);
-            port_active = true;
-        } else if is_port_open(&host, 80, 1000).await {
-            base_url = format!("http://{}:80", host);
-            port_active = true;
-        }
-    }
-
-    if !port_active {
-        let _ = tx.send(format!("[ERROR] {} Target port {} unreachable for reboot.", target_item, port_to_use));
-        return Err(format!("Port {} unreachable on {}", port_to_use, host));
+    // No other port is tried: it could belong to a different device behind the same IP.
+    if !is_port_open(&host, port_num, 2500).await {
+        let _ = tx.send(format!("[ERROR] {} Target port {} unreachable for reboot.", target_item, port_num));
+        return Err(format!("Port {} unreachable on {}", port_num, host));
     }
 
     let mut found_password = None;
@@ -1893,34 +1911,23 @@ pub async fn reboot_device_direct(
     }
 
     let _ = tx.send(format!("[INFO] {} Dispatching reboot signal...", target_item));
-    let mut reboot_sent = false;
-
-    if is_ubus {
-        run_ubus_cmd(client, &base_url, &token, "reboot", &[]).await;
-        reboot_sent = true;
-    } else {
-        let reboot_url = format!("{}/system/actions/reboot", api_url);
-        if let Ok(res) = client.post(&reboot_url).bearer_auth(&token).send().await {
-            if res.status().is_success() {
-                reboot_sent = true;
-            }
+    let session = Session {
+        client,
+        host: &host,
+        base_url: &base_url,
+        api_url: &api_url,
+        token: &token,
+        is_ubus,
+    };
+    match send_reboot(&session, port_num).await {
+        Ok(()) => {
+            let _ = tx.send(format!("[SUCCESS] {} Reboot command accepted. Device is restarting.", target_item));
+            Ok("Reboot signal dispatched successfully".to_string())
         }
-        if !reboot_sent {
-            let reboot_url2 = format!("{}/actions/reboot", api_url);
-            if let Ok(res) = client.post(&reboot_url2).bearer_auth(&token).send().await {
-                if res.status().is_success() {
-                    reboot_sent = true;
-                }
-            }
+        Err(e) => {
+            let _ = tx.send(format!("[ERROR] {} Failed to send reboot signal: {}", target_item, e));
+            Err(e)
         }
-    }
-
-    if reboot_sent {
-        let _ = tx.send(format!("[SUCCESS] {} Reboot command accepted. Device is restarting.", target_item));
-        Ok("Reboot signal dispatched successfully".to_string())
-    } else {
-        let _ = tx.send(format!("[ERROR] {} Failed to send reboot signal.", target_item));
-        Err("Failed to send reboot signal".to_string())
     }
 }
 
@@ -1975,3 +1982,7 @@ mod tests {
         assert_eq!(parsed["details"][2], "Pass|123");
     }
 }
+
+#[cfg(test)]
+#[path = "teltonika_tests.rs"]
+mod device_tests;

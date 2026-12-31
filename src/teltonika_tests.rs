@@ -1,0 +1,405 @@
+//! Runs the engine against a fake device (HTTP and SSH on localhost).
+use super::*;
+use async_trait::async_trait;
+use axum::extract::State as AxState;
+use axum::http::Uri;
+use axum::Json;
+use russh::server::{Auth, Msg, Session as ServerSession};
+use russh::{Channel, ChannelId, CryptoVec};
+use sha2::Digest;
+use std::sync::Mutex as StdMutex;
+
+struct Device {
+    password: String,
+    serial: &'static str,
+    rest_password_change: bool,
+    ignore_passwd: bool,
+    ubus_code: i64,
+    wireless: String,
+    interfaces: Value,
+    put_success: bool,
+    restore_exit: u32,
+    image_test_exit: u32,
+    corrupt_upload: bool,
+    reboots_after_flash: bool,
+    version: String,
+    uptime: f64,
+    file: Vec<u8>,
+    log: Vec<String>,
+}
+
+type Shared = Arc<StdMutex<Device>>;
+
+fn device() -> Device {
+    Device {
+        password: "old".into(),
+        serial: "1111",
+        rest_password_change: true,
+        ignore_passwd: false,
+        ubus_code: 0,
+        wireless: String::new(),
+        interfaces: json!([]),
+        put_success: true,
+        restore_exit: 0,
+        image_test_exit: 0,
+        corrupt_upload: false,
+        reboots_after_flash: true,
+        version: "FW_OLD".into(),
+        uptime: 99999.0,
+        file: Vec::new(),
+        log: Vec::new(),
+    }
+}
+
+async fn http(AxState(dev): AxState<Shared>, method: axum::http::Method, uri: Uri, body: axum::body::Bytes) -> (axum::http::StatusCode, Json<Value>) {
+    let mut d = dev.lock().unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let path = uri.path();
+    let reply = |code: u16, val: Value| (axum::http::StatusCode::from_u16(code).unwrap(), Json(val));
+    if path == "/ubus" {
+        let cmd = body["params"][3]["command"].as_str().unwrap_or("").to_string();
+        let args: Vec<String> = body["params"][3]["params"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+        let stdout = match cmd.as_str() {
+            "cat" => d.wireless.clone(),
+            "mnf_info" => d.serial.to_string(),
+            _ => String::new(),
+        };
+        let line = format!("{} {}", cmd, args.join(" "));
+        let code = if line.starts_with("uci add_list") || !line.starts_with("uci") { d.ubus_code } else { 0 };
+        d.log.push(line);
+        return reply(200, json!({"result": [0, {"code": code, "stdout": stdout}]}));
+    }
+    if method != axum::http::Method::GET && path != "/api/login" {
+        d.log.push(format!("{} {} {}", method, path, body));
+    }
+    match path {
+        "/api/login" if body["password"] == d.password.as_str() => reply(200, json!({"data": {"token": "t"}})),
+        "/api/login" => reply(401, json!({})),
+        "/api/system/device/status" => reply(200, json!({"data": {"mnfinfo": {"serial": d.serial, "mac": "00:11:22:33:44:55"}}})),
+        "/api/users/config" => reply(200, json!({"data": [{"id": "7", "username": "admin"}]})),
+        "/api/users/config/7" if d.rest_password_change => {
+            if !d.ignore_passwd {
+                d.password = body["data"]["password"].as_str().unwrap().into();
+            }
+            reply(200, json!({"success": true}))
+        }
+        "/api/users/config/7" => reply(422, json!({"success": false, "errors": [{"error": "nope"}]})),
+        "/api/wireless/interfaces/config" => reply(200, json!({"data": d.interfaces})),
+        p if p.starts_with("/api/wireless/interfaces/config/") => reply(200, json!({"success": d.put_success})),
+        _ => reply(404, json!({})),
+    }
+}
+
+struct SshMock {
+    dev: Shared,
+    receiving: bool,
+}
+
+#[async_trait]
+impl russh::server::Handler for SshMock {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, _: &str, password: &str) -> Result<Auth, Self::Error> {
+        let ok = self.dev.lock().unwrap().password == password;
+        Ok(if ok { Auth::Accept } else { Auth::Reject { proceed_with_methods: None } })
+    }
+
+    async fn channel_open_session(&mut self, _: Channel<Msg>, _: &mut ServerSession) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+
+    async fn data(&mut self, _: ChannelId, data: &[u8], _: &mut ServerSession) -> Result<(), Self::Error> {
+        self.dev.lock().unwrap().file.extend_from_slice(data);
+        Ok(())
+    }
+
+    async fn channel_eof(&mut self, id: ChannelId, session: &mut ServerSession) -> Result<(), Self::Error> {
+        if std::mem::take(&mut self.receiving) {
+            session.exit_status_request(id, 0)?;
+            session.close(id)?;
+        }
+        Ok(())
+    }
+
+    async fn exec_request(&mut self, id: ChannelId, data: &[u8], session: &mut ServerSession) -> Result<(), Self::Error> {
+        let cmd = String::from_utf8_lossy(data).to_string();
+        session.channel_success(id)?;
+        let mut d = self.dev.lock().unwrap();
+        d.log.push(format!("ssh {}", cmd));
+        if cmd.starts_with("cat > ") {
+            d.file.clear();
+            self.receiving = true;
+            return Ok(());
+        }
+        let (code, out) = if cmd.starts_with("wc -c") {
+            (0, d.file.len().to_string())
+        } else if cmd.starts_with("sha256sum") {
+            let mut bytes = d.file.clone();
+            if d.corrupt_upload {
+                bytes[0] ^= 1;
+            }
+            (0, sha2::Sha256::digest(&bytes).iter().map(|b| format!("{:02x}", b)).collect::<String>() + "  /tmp/firmware.bin")
+        } else if cmd == "mnf_info -s" {
+            (0, "1111\n".to_string())
+        } else if cmd == "cat /etc/version" {
+            (0, d.version.clone())
+        } else if cmd == "cat /proc/uptime" {
+            (0, format!("{} 1.0", d.uptime))
+        } else if cmd.starts_with("sysupgrade -T") {
+            (d.image_test_exit, "Invalid image type".to_string())
+        } else if cmd.starts_with("sysupgrade -r") {
+            (d.restore_exit, String::new())
+        } else if cmd.starts_with("sysupgrade /tmp") {
+            if d.reboots_after_flash {
+                d.version = "FW_NEW".into();
+                d.uptime = 0.0;
+            }
+            (0, String::new())
+        } else if cmd.contains("| passwd") {
+            if !d.ignore_passwd {
+                d.password = "new".into();
+            }
+            (0, String::new())
+        } else {
+            (0, String::new())
+        };
+        session.data(id, CryptoVec::from_slice(out.as_bytes()))?;
+        session.exit_status_request(id, code)?;
+        session.close(id)?;
+        Ok(())
+    }
+}
+
+/// Starts the fake device and returns its web address and SSH port.
+async fn start(dev: Device) -> (Shared, String, u16) {
+    let dev = Arc::new(StdMutex::new(dev));
+    let web = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", web.local_addr().unwrap());
+    let app = axum::Router::new().fallback(http).with_state(dev.clone());
+    tokio::spawn(async move { axum::serve(web, app).await.unwrap() });
+
+    let ssh = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ssh_port = ssh.local_addr().unwrap().port();
+    let key = ssh_key::PrivateKey::random(&mut rand::rngs::OsRng, ssh_key::Algorithm::Ed25519).unwrap();
+    let config = Arc::new(russh::server::Config { keys: vec![key], auth_rejection_time: Duration::ZERO, ..Default::default() });
+    let shared = dev.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = ssh.accept().await {
+            let handler = SshMock { dev: shared.clone(), receiving: false };
+            let config = config.clone();
+            tokio::spawn(async move {
+                if let Ok(running) = russh::server::run_stream(config, stream, handler).await {
+                    let _ = running.await;
+                }
+            });
+        }
+    });
+    (dev, base, ssh_port)
+}
+
+macro_rules! session {
+    ($client:ident, $base:expr, $ubus:expr) => {
+        Session { client: &$client, host: "127.0.0.1", base_url: $base, api_url: &format!("{}/api", $base), token: "t", is_ubus: $ubus }
+    };
+}
+
+fn logged(dev: &Shared, needle: &str) -> bool {
+    dev.lock().unwrap().log.iter().any(|l| l.contains(needle))
+}
+
+fn job(mode: &str, port: String) -> JobParams {
+    JobParams {
+        mode: mode.into(),
+        device_type: "router".into(),
+        ips: vec![],
+        all_input_ips: vec![],
+        passwords: vec!["old".into()],
+        standard_passwords: vec!["new".into()],
+        mac_addresses: vec![],
+        enable_mac_filter: false,
+        username: "admin".into(),
+        port,
+        ssh_port: 22,
+        workers: 1,
+        firmware_path: None,
+        backup_file_path: None,
+    }
+}
+
+#[test]
+fn targets_are_parsed_strictly() {
+    assert_eq!(parse_target("10.0.0.1:9443"), Ok(("10.0.0.1".into(), Some(9443))));
+    assert_eq!(parse_target("https://10.0.0.1/"), Ok(("10.0.0.1".into(), None)));
+    for bad in ["10.0.0.1:", "10.0.0.1:99999", "10.0.0.1:0", "", "a b", "<img>"] {
+        assert!(parse_target(bad).is_err(), "{}", bad);
+    }
+}
+
+#[test]
+fn only_reads_on_bare_addresses_may_change_port() {
+    assert!(allows_port_fallback("verify", false, false));
+    assert!(!allows_port_fallback("verify", true, false));
+    assert!(!allows_port_fallback("extract_data", false, true));
+    for mode in ["standardize", "restore_config", "backup_config", "reboot", "clear_arp", "reconnect_rms", "add_mac"] {
+        assert!(!allows_port_fallback(mode, false, false), "{}", mode);
+    }
+}
+
+#[tokio::test]
+async fn closed_port_never_reaches_another_device() {
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let client = create_http_client();
+    for mode in ["restore_config", "standardize", "reboot"] {
+        let rec = execute_device_task(&client, format!("127.0.0.1:{}", closed), Arc::new(job(mode, "443".into())), Arc::new(AtomicBool::new(true)), broadcast::channel(64).0).await;
+        assert_eq!((rec.status.as_str(), rec.details[0].as_str()), ("Failed", "Unreachable / Port Closed"));
+    }
+    let err = reboot_device_direct(&client, format!("127.0.0.1:{}", closed), "admin", &["old".into()], "443", broadcast::channel(64).0).await;
+    assert!(err.unwrap_err().contains("unreachable"));
+}
+
+fn iface(filter: &str, list: &[&str]) -> WifiIface {
+    WifiIface { mode: "ap".into(), macfilter: filter.into(), maclist: list.iter().map(|s| s.to_string()).collect(), ..Default::default() }
+}
+
+#[test]
+fn mac_plan_protects_clients() {
+    let mac = vec!["AA:BB:CC:DD:EE:FF".to_string()];
+    assert_eq!(plan_mac_update(&iface("allow", &[]), &mac, false), MacPlan::Add(mac.clone()));
+    assert_eq!(plan_mac_update(&iface("allow", &["AA:BB:CC:DD:EE:FF"]), &mac, false), MacPlan::AlreadyPresent);
+    assert!(matches!(plan_mac_update(&iface("deny", &[]), &mac, true), MacPlan::Skip(_)));
+    for off in ["", "disable", "disabled", "none"] {
+        assert!(matches!(plan_mac_update(&iface(off, &[]), &mac, false), MacPlan::Skip(_)));
+        assert_eq!(plan_mac_update(&iface(off, &[]), &mac, true), MacPlan::Add(mac.clone()));
+    }
+    let client = WifiIface { mode: "sta".into(), ..iface("allow", &[]) };
+    assert!(matches!(plan_mac_update(&client, &mac, true), MacPlan::Skip(_)));
+    assert_eq!(normalize_mac(" aa-bb-cc-dd-ee-ff "), Some(mac[0].clone()));
+    assert_eq!(normalize_mac("AA:BB:CC:DD:EE"), None);
+}
+
+const WIRELESS: &str = "config wifi-device 'radio0'\n\toption mode 'x'\n\nconfig wifi-iface 'a'\n\toption mode 'ap'\n\toption ssid 'Open Net'\n\toption key 'k1'\n\nconfig wifi-iface\n\toption mode 'ap'\n\toption ssid 'Staff'\n\toption macfilter 'allow'\n\tlist maclist '00:00:00:00:00:01'\n\nconfig wifi-iface\n\toption mode 'ap'\n\toption ssid 'Block'\n\toption macfilter 'deny'\n";
+
+#[tokio::test]
+async fn add_mac_over_ubus_touches_only_active_whitelists() {
+    let client = create_http_client();
+    let macs = vec!["AA:BB:CC:DD:EE:FF".to_string()];
+    let (dev, base, _) = start(Device { wireless: WIRELESS.into(), ..device() }).await;
+    let msg = add_macs(&session!(client, &base, true), &macs, false).await.unwrap();
+    assert!(msg.starts_with("Updated 1 SSIDs, 2 skipped"), "{}", msg);
+    assert!(logged(&dev, "add_list wireless.@wifi-iface[1].maclist=AA:BB:CC:DD:EE:FF"));
+    assert!(logged(&dev, "uci commit"));
+    assert!(!logged(&dev, "macfilter") && !logged(&dev, "iface[0]") && !logged(&dev, "iface[2]"));
+
+    let (dev, base, _) = start(Device { wireless: WIRELESS.into(), ubus_code: 0, ..device() }).await;
+    add_macs(&session!(client, &base, true), &macs, true).await.unwrap();
+    assert!(logged(&dev, "set wireless.@wifi-iface[0].macfilter=allow") && !logged(&dev, "iface[2]"));
+
+    let (_, base, _) = start(Device { wireless: WIRELESS.into(), ubus_code: 1, ..device() }).await;
+    assert!(add_macs(&session!(client, &base, true), &macs, false).await.is_err());
+}
+
+#[tokio::test]
+async fn add_mac_over_rest_reports_partial_and_refused_updates() {
+    let client = create_http_client();
+    let macs = vec!["AA:BB:CC:DD:EE:FF".to_string()];
+    let interfaces = json!([
+        {"id": "1", "ssid": "Staff", "mode": "ap", "macfilter": "allow", "maclist": ["00:00:00:00:00:01"]},
+        {"id": "2", "ssid": "Guest", "mode": "ap", "macfilter": "deny", "maclist": []}
+    ]);
+    let (dev, base, _) = start(Device { interfaces: interfaces.clone(), ..device() }).await;
+    add_macs(&session!(client, &base, false), &macs, false).await.unwrap();
+    assert!(logged(&dev, "00:00:00:00:00:01") && logged(&dev, "AA:BB:CC:DD:EE:FF") && !logged(&dev, "config/2"));
+
+    let (_, base, _) = start(Device { interfaces, put_success: false, ..device() }).await;
+    assert!(add_macs(&session!(client, &base, false), &macs, false).await.is_err());
+
+    let (_, base, _) = start(device()).await;
+    assert!(add_macs(&session!(client, &base, false), &macs, false).await.unwrap_err().contains("No SSID"));
+}
+
+#[tokio::test]
+async fn ubus_failures_are_errors() {
+    let client = create_http_client();
+    let (_, base, _) = start(Device { ubus_code: 1, ..device() }).await;
+    let s = session!(client, &base, true);
+    assert!(matches!(s.ubus("reboot", &[]).await, Err(UbusError::Failed(_))));
+    assert!(send_reboot(&s, 1).await.is_err());
+    assert!(extract_ubus_wifi(&client, &base, "t").await.is_err());
+    let dead = session!(client, "http://127.0.0.1:1", true);
+    assert!(matches!(dead.ubus("true", &[]).await, Err(UbusError::NoReply(_))));
+}
+
+#[tokio::test]
+async fn password_change_needs_a_working_login() {
+    let client = create_http_client();
+    let tx = broadcast::channel(64).0;
+    for (rest_works, ignored, serial, expect_ok) in [
+        (true, false, "1111", true),   // REST
+        (false, false, "1111", true),  // SSH fallback on the same device
+        (true, true, "1111", false),   // accepted but not applied
+        (false, false, "2222", false), // SSH leads to a different device
+    ] {
+        let (dev, base, ssh_port) = start(Device { rest_password_change: rest_works, ignore_passwd: ignored, serial, ..device() }).await;
+        let res = standardize_password(&session!(client, &base, false), "admin", "old", "new", ssh_port, &tx, "x").await;
+        assert_eq!(res.is_ok(), expect_ok, "{:?}", res);
+        if serial == "2222" {
+            assert!(res.unwrap_err().contains("same device"));
+            assert!(!logged(&dev, "passwd"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn restore_checks_file_device_and_exit_code() {
+    let client = create_http_client();
+    let tx = broadcast::channel(64).0;
+    let mut gz = vec![0x1f, 0x8b];
+    gz.extend(vec![7u8; 200_000]);
+    for (file, serial, exit, expected) in [
+        (gz.clone(), "1111", 0, Ok("reboot sent")),
+        (gz.clone(), "1111", 1, Err("exit code 1")),
+        (gz.clone(), "2222", 0, Err("same device")),
+        (b"PK zip file, not a backup".to_vec(), "1111", 0, Err("not a valid")),
+    ] {
+        let (dev, base, ssh_port) = start(Device { serial, restore_exit: exit, ..device() }).await;
+        let res = restore_backup(&session!(client, &base, false), &file, "old", ssh_port, &tx, "x").await;
+        match expected {
+            Ok(text) => {
+                assert!(res.unwrap().contains(text));
+                assert_eq!(dev.lock().unwrap().file, file);
+            }
+            Err(text) => {
+                assert!(res.as_ref().unwrap_err().contains(text), "{:?}", res);
+                assert!(!logged(&dev, "ssh reboot"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn firmware_success_requires_a_confirmed_reboot() {
+    let image: Vec<u8> = (0..3_000_000u32).map(|i| i as u8).collect();
+    let path = std::env::temp_dir().join(format!("teltonika_fw_test_{}.bin", std::process::id()));
+    std::fs::write(&path, &image).unwrap();
+    let ok = || device();
+    let cases = [
+        (ok(), "Success", "FW_OLD -> FW_NEW", true),
+        (Device { image_test_exit: 1, ..ok() }, "Failed", "rejected this firmware", false),
+        (Device { corrupt_upload: true, ..ok() }, "Failed", "checksum mismatch", false),
+        (Device { reboots_after_flash: false, ..ok() }, "Failed", "did not reboot", true),
+    ];
+    let runs = cases.map(|(dev, status, text, flashed)| {
+        let path = path.to_string_lossy().to_string();
+        async move {
+            let (dev, _, port) = start(dev).await;
+            let params = JobParams { firmware_path: Some(path), username: "root".into(), ..job("update_firmware", port.to_string()) };
+            let timings = FirmwareTimings { settle: Duration::ZERO, back_online: Duration::from_secs(4) };
+            let rec = execute_update_firmware("x".into(), "127.0.0.1".into(), port, Arc::new(params), Arc::new(AtomicBool::new(true)), broadcast::channel(256).0, timings).await;
+            assert_eq!(rec.status, status, "{:?}", rec.details);
+            assert!(rec.details[1].contains(text), "{:?}", rec.details);
+            assert_eq!(logged(&dev, "ssh sysupgrade /tmp"), flashed);
+        }
+    });
+    futures::future::join_all(runs).await;
+    let _ = std::fs::remove_file(&path);
+}

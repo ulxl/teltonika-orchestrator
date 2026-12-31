@@ -25,6 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tx_stream,
         results_store: Arc::new(Mutex::new(HashMap::new())),
         all_input_ips: Arc::new(Mutex::new(Vec::new())),
+        session_token: Arc::from(server::generate_session_token()),
     };
 
     let (port_tx, port_rx) = std::sync::mpsc::channel::<u16>();
@@ -38,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let local_addr = listener.local_addr().expect("Failed to get local address");
         port_tx.send(local_addr.port()).expect("Failed to send port");
 
-        let app = server::create_router(server_state);
+        let app = server::create_router(server_state, local_addr.port());
         axum::serve(listener, app).await.expect("Server failed");
     });
 
@@ -52,7 +53,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_min_inner_size(LogicalSize::new(1024.0, 700.0))
         .build(&event_loop)?;
 
+    // The token reaches only this window. It is never served over HTTP, where other programs could read it.
+    let init_script = format!(
+        "if (location.origin === '{}') {{ window.__SESSION_TOKEN = '{}'; }}",
+        server_url, state.session_token
+    );
+    let allowed_prefix = format!("{}/", server_url);
+
     let _webview = WebViewBuilder::new()
+        .with_initialization_script(&init_script)
+        .with_navigation_handler(move |url| url.starts_with(&allowed_prefix) || url.starts_with("blob:"))
         .with_url(&server_url)
         .build(&window)?;
 

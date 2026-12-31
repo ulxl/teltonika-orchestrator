@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Teltonika Orchestrator v1.3.1</title>
+    <title>Teltonika Orchestrator v1.4.0</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800;900&family=Geist+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,600&display=swap" rel="stylesheet">
@@ -1142,18 +1142,18 @@
             <div class="header-title-group">
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <div class="header-brand">Teltonika <span class="accent-serif">Orchestrator</span></div>
-                    <span class="version-badge">v1.3.1</span>
+                    <span class="version-badge">v1.4.0</span>
                 </div>
                 <div class="header-sub">Native Automation Suite</div>
             </div>
             <div class="header-actions">
-                <button type="button" class="theme-switch" id="themeToggleBtn" onclick="toggleTheme()" role="switch" aria-checked="false" title="Toggle Theme">
+                <button type="button" class="theme-switch" id="themeToggleBtn" data-click="toggleTheme" role="switch" aria-checked="false" title="Toggle Theme">
                     <span class="theme-switch-thumb">
                         <svg class="thumb-icon-sun" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
                         <svg class="thumb-icon-moon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
                     </span>
                 </button>
-                <button type="button" class="header-btn" id="settingsBtn" onclick="openSettingsModal()" title="Preferences & Settings">
+                <button type="button" class="header-btn" id="settingsBtn" data-click="openSettingsModal" title="Preferences & Settings">
                     <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                     <span>Settings</span>
                 </button>
@@ -1169,16 +1169,16 @@
                 <div class="panel-title">Configuration</div>
 
                 <div class="tab-bar">
-                    <button class="tab-btn active" id="tabGeneral" onclick="switchCategory('general')">General</button>
-                    <button class="tab-btn" id="tabRouter" onclick="switchCategory('router')">Router</button>
-                    <button class="tab-btn" id="tabAP" onclick="switchCategory('ap')">Access Point</button>
+                    <button class="tab-btn active" id="tabGeneral" data-click="switchCategory" data-arg="general">General</button>
+                    <button class="tab-btn" id="tabRouter" data-click="switchCategory" data-arg="router">Router</button>
+                    <button class="tab-btn" id="tabAP" data-click="switchCategory" data-arg="ap">Access Point</button>
                 </div>
 
                 <input type="hidden" id="deviceType" value="router">
 
                 <div class="form-group">
                     <label>Action</label>
-                    <select id="action" onchange="onActionChange()">
+                    <select id="action" data-change="onActionChange">
                         <option value="verify" class="opt-general">Verify Admin Password</option>
                         <option value="standardize" class="opt-general">Standardize Admin Password</option>
                         <option value="backup_config" class="opt-general">Backup Configuration (.tar.gz)</option>
@@ -1200,18 +1200,18 @@
                         <label>IP Address</label>
                         <div style="display: flex; gap: 10px; align-items: center;">
                             <span id="ipCounter" class="ip-badge-counter">0 valid</span>
-                            <button type="button" class="btn-link" onclick="pasteAndCleanIps()">Paste & Clean</button>
+                            <button type="button" class="btn-link" data-click="pasteAndCleanIps">Paste & Clean</button>
                         </div>
                     </div>
-                    <textarea id="ips" spellcheck="false" placeholder="Enter IP or Hostname per line..." oninput="updateIpStats()">192.168.1.1</textarea>
+                    <textarea id="ips" spellcheck="false" placeholder="Enter IP or Hostname per line..." data-input="updateIpStats">192.168.1.1</textarea>
                 </div>
 
                 <div class="form-group">
                     <div class="form-label-row">
                         <label>Password Template</label>
-                        <button type="button" class="btn-link" onclick="openTemplateModal()">Manage</button>
+                        <button type="button" class="btn-link" data-click="openTemplateModal">Manage</button>
                     </div>
-                    <select id="passwordTemplateSelect" onchange="onTemplateSelect(); saveCurrentConfig();"></select>
+                    <select id="passwordTemplateSelect" data-change="templateSelected"></select>
                     <input type="hidden" id="passwords">
                 </div>
 
@@ -1221,8 +1221,8 @@
                         <span style="font-size: 11px; color: var(--text-secondary);">Comma-separated (1st is target)</span>
                     </div>
                     <div class="password-toggle-wrapper">
-                        <input type="password" id="standardPasswordInput" placeholder="e.g. qwerty123, qwerty123!" spellcheck="false" style="font-family: var(--font-mono); font-size: 12.5px;" onchange="onStandardPasswordInputChange(this.value)">
-                        <button type="button" class="password-toggle-btn" id="toggleStandardPasswordBtn" onclick="togglePasswordVisibility('standardPasswordInput', this)" title="Toggle visibility">
+                        <input type="password" id="standardPasswordInput" placeholder="e.g. qwerty123, qwerty123!" spellcheck="false" style="font-family: var(--font-mono); font-size: 12.5px;" data-change="onStandardPasswordInputChange">
+                        <button type="button" class="password-toggle-btn" id="toggleStandardPasswordBtn" data-click="togglePasswordVisibility" data-arg="standardPasswordInput" title="Toggle visibility">
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                         </button>
                     </div>
@@ -1232,15 +1232,19 @@
                 <div class="form-group" id="macGroup" style="display: none;">
                     <label>MAC Addresses (One per line)</label>
                     <textarea id="macInput" spellcheck="false" placeholder="AA:BB:CC:DD:EE:FF" style="min-height: 70px;"></textarea>
+                    <label style="display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; font-weight: 400; cursor: pointer;">
+                        <input type="checkbox" id="enableMacFilter" style="width: auto; margin-top: 2px;">
+                        <span>Also turn on the whitelist for SSIDs whose MAC filter is off. Devices that are not listed will lose Wi-Fi.</span>
+                    </label>
                 </div>
 
-                <div class="file-dropzone" id="firmwareDropzone" onclick="document.getElementById('firmwareFileInput').click()">
-                    <input type="file" id="firmwareFileInput" accept=".bin" style="display: none;" onchange="onFirmwareFileSelected(this)">
+                <div class="file-dropzone" id="firmwareDropzone" data-click="openFilePicker" data-arg="firmwareFileInput">
+                    <input type="file" id="firmwareFileInput" accept=".bin" style="display: none;" data-change="onFirmwareFileSelected">
                     <div id="firmwareFileLabel">Drag & drop firmware (.bin) file here or click to browse</div>
                 </div>
 
-                <div class="file-dropzone" id="backupDropzone" onclick="document.getElementById('backupFileInput').click()">
-                    <input type="file" id="backupFileInput" accept=".tar.gz,.gz,.zip" style="display: none;" onchange="onBackupFileSelected(this)">
+                <div class="file-dropzone" id="backupDropzone" data-click="openFilePicker" data-arg="backupFileInput">
+                    <input type="file" id="backupFileInput" accept=".tar.gz,.gz" style="display: none;" data-change="onBackupFileSelected">
                     <div id="backupFileLabel">Drag & drop backup (.tar.gz) file here or click to browse</div>
                 </div>
 
@@ -1260,8 +1264,8 @@
                 </div>
 
                 <div class="form-group" style="margin-top: 8px;">
-                    <button class="btn" id="runBtn" onclick="executeSequence()" style="width: 100%;">Execute Sequence</button>
-                    <button class="btn btn-danger" id="stopBtn" onclick="cancelSequence()" style="width: 100%; display: none;">Cancel Operation</button>
+                    <button class="btn" id="runBtn" data-click="executeSequence" style="width: 100%;">Execute Sequence</button>
+                    <button class="btn btn-danger" id="stopBtn" data-click="cancelSequence" style="width: 100%; display: none;">Cancel Operation</button>
                 </div>
 
                 <div class="progress-box" id="progressBox">
@@ -1273,21 +1277,21 @@
                 <div class="panel-title">
                     <span>Execution Status</span>
                     <div class="tab-bar" style="margin-bottom: 0;">
-                        <button class="tab-btn active" id="tabResultsBtn" onclick="switchOutputTab('results')">Table</button>
-                        <button class="tab-btn" id="tabLogsBtn" onclick="switchOutputTab('logs')">Logs</button>
+                        <button class="tab-btn active" id="tabResultsBtn" data-click="switchOutputTab" data-arg="results">Table</button>
+                        <button class="tab-btn" id="tabLogsBtn" data-click="switchOutputTab" data-arg="logs">Logs</button>
                     </div>
                 </div>
 
                 <div class="stats-summary-bar">
-                    <div class="stat-card" id="cardTotal" onclick="filterResults('all')">
+                    <div class="stat-card" id="cardTotal" data-click="filterResults" data-arg="all">
                         <span class="stat-title">Total IPs</span>
                         <span class="stat-val" id="valTotal">0</span>
                     </div>
-                    <div class="stat-card" id="cardSuccess" onclick="filterResults('success')">
+                    <div class="stat-card" id="cardSuccess" data-click="filterResults" data-arg="success">
                         <span class="stat-title">Success</span>
                         <span class="stat-val" id="valSuccess" style="color: #16a34a;">0</span>
                     </div>
-                    <div class="stat-card" id="cardFailed" onclick="filterResults('failed')">
+                    <div class="stat-card" id="cardFailed" data-click="filterResults" data-arg="failed">
                         <span class="stat-title">Failed</span>
                         <span class="stat-val" id="valFailed" style="color: #dc2626;">0</span>
                     </div>
@@ -1317,25 +1321,25 @@
 
                 <div class="console-toolbar" id="consoleToolbar" style="display: none; margin-bottom: 10px; gap: 8px; align-items: center; flex-wrap: wrap;">
                     <div style="display: flex; gap: 4px;">
-                        <button type="button" class="btn btn-secondary btn-sm log-filter-btn active" data-filter="all" onclick="setLogFilter('all')">All</button>
-                        <button type="button" class="btn btn-secondary btn-sm log-filter-btn" data-filter="error" onclick="setLogFilter('error')">Errors</button>
-                        <button type="button" class="btn btn-secondary btn-sm log-filter-btn" data-filter="success" onclick="setLogFilter('success')">Success</button>
-                        <button type="button" class="btn btn-secondary btn-sm log-filter-btn" data-filter="info" onclick="setLogFilter('info')">Info</button>
+                        <button type="button" class="btn btn-secondary btn-sm log-filter-btn active" data-filter="all" data-click="setLogFilter" data-arg="all">All</button>
+                        <button type="button" class="btn btn-secondary btn-sm log-filter-btn" data-filter="error" data-click="setLogFilter" data-arg="error">Errors</button>
+                        <button type="button" class="btn btn-secondary btn-sm log-filter-btn" data-filter="success" data-click="setLogFilter" data-arg="success">Success</button>
+                        <button type="button" class="btn btn-secondary btn-sm log-filter-btn" data-filter="info" data-click="setLogFilter" data-arg="info">Info</button>
                     </div>
-                    <input type="text" id="logSearchInput" placeholder="Filter by IP or keyword..." oninput="applyLogFilter()" style="max-width: 190px; padding: 5px 8px; font-size: 12px;">
+                    <input type="text" id="logSearchInput" placeholder="Filter by IP or keyword..." data-input="applyLogFilter" style="max-width: 190px; padding: 5px 8px; font-size: 12px;">
                     <div style="flex: 1;"></div>
-                    <button type="button" class="btn btn-secondary btn-sm" id="autoScrollToggleBtn" onclick="toggleAutoScroll()">Auto-scroll: ON</button>
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="exportLogsToFile()">Export Logs (.txt)</button>
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="clearLogs()">Clear</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="autoScrollToggleBtn" data-click="toggleAutoScroll">Auto-scroll: ON</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-click="exportLogsToFile">Export Logs (.txt)</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-click="clearLogs">Clear</button>
                 </div>
 
                 <div class="logs-container" id="logsContainer"></div>
 
                 <div class="action-footer">
-                    <button class="btn btn-warning btn-sm" id="retryFailedBtn" style="display: none;" onclick="retryFailedIps()">Retry Failed</button>
-                    <button class="btn btn-secondary btn-sm" id="openExcelBtn" style="display: none;" onclick="openLatestExcel()">Open Excel Result</button>
-                    <button class="btn btn-secondary btn-sm" id="exportRmsBtn" style="display: none;" onclick="exportRmsCsv()">Export for RMS (CSV)</button>
-                    <button class="btn btn-secondary btn-sm" id="openResultsFolderBtn" onclick="openResultsFolder()">Open Results Folder</button>
+                    <button class="btn btn-warning btn-sm" id="retryFailedBtn" style="display: none;" data-click="retryFailedIps">Retry Failed</button>
+                    <button class="btn btn-secondary btn-sm" id="openExcelBtn" style="display: none;" data-click="openLatestExcel">Open Excel Result</button>
+                    <button class="btn btn-secondary btn-sm" id="exportRmsBtn" style="display: none;" data-click="exportRmsCsv">Export for RMS (CSV)</button>
+                    <button class="btn btn-secondary btn-sm" id="openResultsFolderBtn" data-click="openResultsFolder">Open Results Folder</button>
                     <div style="flex: 1;"></div>
                     <span id="exportStatusText" style="font-size: 12px; color: var(--text-secondary); font-family: var(--font-mono); font-weight: 600;"></span>
                 </div>
@@ -1352,19 +1356,19 @@
             <div style="border-top: 1px solid var(--border-color); padding-top: 14px; display: flex; flex-direction: column; gap: 8px;">
                 <label id="templateFormTitle">Add New Template</label>
                 <div class="flex-row" style="align-items: center;">
-                    <input type="text" id="newTemplateName" placeholder="Template Name (e.g. Lab)" style="flex: 1;" onkeydown="if(event.key==='Enter') saveOrUpdateTemplate()">
+                    <input type="text" id="newTemplateName" placeholder="Template Name (e.g. Lab)" style="flex: 1;" data-keydown="saveTemplateOnEnter">
                     <div class="password-toggle-wrapper" style="flex: 2;">
-                        <input type="password" id="newTemplatePasswords" placeholder="Passwords (comma separated)" style="font-family: var(--font-mono); font-size: 12.5px;" onkeydown="if(event.key==='Enter') saveOrUpdateTemplate()">
-                        <button type="button" class="password-toggle-btn" id="toggleNewTemplatePasswordsBtn" onclick="togglePasswordVisibility('newTemplatePasswords', this)" title="Toggle visibility">
+                        <input type="password" id="newTemplatePasswords" placeholder="Passwords (comma separated)" style="font-family: var(--font-mono); font-size: 12.5px;" data-keydown="saveTemplateOnEnter">
+                        <button type="button" class="password-toggle-btn" id="toggleNewTemplatePasswordsBtn" data-click="togglePasswordVisibility" data-arg="newTemplatePasswords" title="Toggle visibility">
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                         </button>
                     </div>
                 </div>
             </div>
             <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; border-top: 1px solid var(--border-color); padding-top: 14px;">
-                <button type="button" id="cancelEditTemplateBtn" class="btn btn-secondary btn-sm" style="display: none;" onclick="cancelTemplateEdit()">Cancel Edit</button>
-                <button type="button" class="btn btn-sm" id="templateSubmitBtn" onclick="saveOrUpdateTemplate()">Add Template</button>
-                <button type="button" class="btn btn-secondary btn-sm" onclick="closeTemplateModal()">Close</button>
+                <button type="button" id="cancelEditTemplateBtn" class="btn btn-secondary btn-sm" style="display: none;" data-click="cancelTemplateEdit">Cancel Edit</button>
+                <button type="button" class="btn btn-sm" id="templateSubmitBtn" data-click="saveOrUpdateTemplate">Add Template</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-click="closeTemplateModal">Close</button>
             </div>
         </div>
     </div>
@@ -1377,7 +1381,7 @@
             <div style="display: flex; flex-direction: column; gap: 16px;">
                 <div class="form-group" style="margin-bottom: 0;">
                     <label>Default Theme</label>
-                    <select id="settingsThemeSelect" onchange="changeDefaultTheme(this.value)">
+                    <select id="settingsThemeSelect" data-change="changeDefaultTheme">
                         <option value="system">System Default</option>
                         <option value="dark">Dark Mode</option>
                         <option value="light">Light Mode</option>
@@ -1385,7 +1389,7 @@
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
                     <label>UI Font Family</label>
-                    <select id="settingsFontFamilySelect" onchange="changeFontFamily(this.value)">
+                    <select id="settingsFontFamilySelect" data-change="changeFontFamily">
                         <option value="geist">Geist (Modern Sans)</option>
                         <option value="inter">Inter (Clean)</option>
                         <option value="jakarta">Plus Jakarta Sans</option>
@@ -1394,7 +1398,7 @@
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
                     <label>UI Font Size</label>
-                    <select id="settingsFontSizeSelect" onchange="changeFontSize(this.value)">
+                    <select id="settingsFontSizeSelect" data-change="changeFontSize">
                         <option value="compact">Compact (13px)</option>
                         <option value="normal">Normal (14px)</option>
                         <option value="large">Large (15.5px)</option>
@@ -1402,31 +1406,31 @@
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
                     <label>Default Worker Threads</label>
-                    <input type="number" id="settingsDefaultWorkers" min="1" max="50" value="5" onchange="changeDefaultWorkers(this.value)">
+                    <input type="number" id="settingsDefaultWorkers" min="1" max="50" value="5" data-change="changeDefaultWorkers">
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px;">
                     <div class="form-group" style="margin-bottom: 0;">
                         <label>Router Port</label>
-                        <input type="number" id="settingsRouterPort" min="1" max="65535" value="443" onchange="changeDefaultPorts()">
+                        <input type="number" id="settingsRouterPort" min="1" max="65535" value="443" data-change="changeDefaultPorts">
                     </div>
                     <div class="form-group" style="margin-bottom: 0;">
                         <label>AP Port</label>
-                        <input type="number" id="settingsApPort" min="1" max="65535" value="443" onchange="changeDefaultPorts()">
+                        <input type="number" id="settingsApPort" min="1" max="65535" value="443" data-change="changeDefaultPorts">
                     </div>
                     <div class="form-group" style="margin-bottom: 0;">
                         <label>SSH Port</label>
-                        <input type="number" id="settingsSshPort" min="1" max="65535" value="22" onchange="changeDefaultPorts()">
+                        <input type="number" id="settingsSshPort" min="1" max="65535" value="22" data-change="changeDefaultPorts">
                     </div>
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
                     <div class="form-label-row">
                         <label>Workspace Directory</label>
-                        <button type="button" class="btn-link" onclick="openWorkspaceFolder()">Open Folder</button>
+                        <button type="button" class="btn-link" data-click="openWorkspaceFolder">Open Folder</button>
                     </div>
                     <div style="display: flex; gap: 8px;">
-                        <input type="text" id="settingsWorkspaceDir" placeholder="e.g. C:\Users\Username\Documents\teltonika-orchestrator" spellcheck="false" onchange="changeWorkspaceDir(this.value)" style="flex: 1; font-family: var(--font-mono); font-size: 12px;">
-                        <button type="button" class="btn btn-secondary btn-sm" onclick="browseFolderFor('settingsWorkspaceDir')" title="Browse Folder">Browse</button>
-                        <button type="button" class="btn btn-secondary btn-sm modal-close-btn" onclick="openWorkspaceFolder()" title="Open in File Explorer"><svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button>
+                        <input type="text" id="settingsWorkspaceDir" placeholder="e.g. C:\Users\Username\Documents\teltonika-orchestrator" spellcheck="false" data-change="changeWorkspaceDir" style="flex: 1; font-family: var(--font-mono); font-size: 12px;">
+                        <button type="button" class="btn btn-secondary btn-sm" data-click="browseFolderFor" data-arg="settingsWorkspaceDir" title="Browse Folder">Browse</button>
+                        <button type="button" class="btn btn-secondary btn-sm modal-close-btn" data-click="openWorkspaceFolder" title="Open in File Explorer"><svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button>
                     </div>
                     <div style="font-size: 11px; color: var(--text-secondary); margin-top: 4px;">Stores /config and /results folders together inside this directory.</div>
                 </div>
@@ -1434,14 +1438,14 @@
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <span style="font-weight: 800; font-size: 13.5px; color: var(--text-primary);">Teltonika Orchestrator</span>
-                            <span class="version-badge" id="appVersionBadge">v1.3.1</span>
+                            <span class="version-badge" id="appVersionBadge">v1.4.0</span>
                         </div>
-                        <button type="button" class="btn btn-secondary btn-sm" id="btnCheckUpdate" onclick="checkForAppUpdate(false)" style="font-size: 11px; padding: 2px 10px; height: 26px;">Check for Updates</button>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btnCheckUpdate" data-click="checkForAppUpdate" style="font-size: 11px; padding: 2px 10px; height: 26px;">Check for Updates</button>
                     </div>
                     <div id="updateStatusBanner" style="display: none; padding: 10px 12px; border-radius: 6px; font-size: 11.5px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.25); flex-direction: column; gap: 6px;">
                         <div style="display: flex; justify-content: space-between; align-items: center;">
                             <span id="updateBannerText" style="font-weight: 700; color: var(--accent-primary);">New version available!</span>
-                            <button type="button" class="btn btn-primary btn-sm" id="btnInstallUpdate" onclick="installAppUpdate()" style="font-size: 11px; padding: 2px 10px; height: 24px;">Update Now</button>
+                            <button type="button" class="btn btn-primary btn-sm" id="btnInstallUpdate" data-click="installAppUpdate" style="font-size: 11px; padding: 2px 10px; height: 24px;">Update Now</button>
                         </div>
                         <div id="updateNotesText" style="font-size: 11px; color: var(--text-secondary); max-height: 80px; overflow-y: auto; white-space: pre-wrap; line-height: 1.4;"></div>
                         <div id="updateProgressContainer" style="display: none; flex-direction: column; gap: 4px; margin-top: 4px;">
@@ -1455,15 +1459,15 @@
                         </div>
                     </div>
                     <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.5;">
-                        Developed by <a href="https://github.com/ulxl" target="_blank" rel="noopener noreferrer" onclick="openExternalUrl(event, 'https://github.com/ulxl')" style="color: var(--accent-primary); text-decoration: underline; font-weight: 700; cursor: pointer;">Hilmy</a><br>
+                        Developed by <a href="https://github.com/ulxl" target="_blank" rel="noopener noreferrer" data-click="openExternalUrl" data-arg="https://github.com/ulxl" style="color: var(--accent-primary); text-decoration: underline; font-weight: 700; cursor: pointer;">Hilmy</a><br>
                         High-Performance Native Automation Engine built with Rust, Tokio, Axum & Wry.
                     </div>
                 </div>
             </div>
             <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; align-items: center;">
                 <span id="settingsSaveStatus" style="font-size: 12px; font-weight: 700; color: #16a34a; display: none; margin-right: auto;">Settings saved successfully</span>
-                <button class="btn btn-secondary btn-sm" onclick="closeSettingsModal()">Close</button>
-                <button class="btn btn-sm" onclick="saveSettingsModal()">Save Settings</button>
+                <button class="btn btn-secondary btn-sm" data-click="closeSettingsModal">Close</button>
+                <button class="btn btn-sm" data-click="saveSettingsModal">Save Settings</button>
             </div>
         </div>
     </div>
@@ -1497,7 +1501,7 @@
                     <div style="font-size: 11px; color: var(--text-secondary); margin-bottom: 6px;">Select an existing folder or click Browse to choose or create a new folder:</div>
                     <div style="display: flex; gap: 8px;">
                         <input type="text" id="firstRunWorkspaceDir" style="flex: 1; font-family: var(--font-mono); font-size: 12px;" spellcheck="false" placeholder="e.g. C:\Users\Username\Documents\teltonika-orchestrator">
-                        <button type="button" class="btn btn-secondary btn-sm" onclick="browseFolderFor('firstRunWorkspaceDir')">Browse...</button>
+                        <button type="button" class="btn btn-secondary btn-sm" data-click="browseFolderFor" data-arg="firstRunWorkspaceDir">Browse...</button>
                     </div>
                 </div>
 
@@ -1519,7 +1523,7 @@
             </div>
 
             <div style="display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color); padding-top: 14px;">
-                <button type="button" class="btn btn-primary" onclick="submitFirstRunSetup()" style="padding: 8px 18px; font-weight: 700;">
+                <button type="button" class="btn btn-primary" data-click="submitFirstRunSetup" style="padding: 8px 18px; font-weight: 700;">
                     Save Workspace & Continue
                 </button>
             </div>
@@ -1538,8 +1542,8 @@
                 </div>
             </div>
             <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; border-top: 1px solid var(--border-color); padding-top: 12px;">
-                <button type="button" class="btn btn-secondary btn-sm" onclick="closeRebootConfirmModal()">Cancel</button>
-                <button type="button" class="btn btn-danger btn-sm" id="confirmRebootActionBtn" onclick="executeRebootDevice()">Reboot Device</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-click="closeRebootConfirmModal">Cancel</button>
+                <button type="button" class="btn btn-danger btn-sm" id="confirmRebootActionBtn" data-click="executeRebootDevice">Reboot Device</button>
             </div>
         </div>
     </div>

@@ -1,3 +1,111 @@
+const SESSION_TOKEN = window.__SESSION_TOKEN || '';
+
+function apiFetch(url, options = {}) {
+    return fetch(url, { ...options, headers: { ...(options.headers || {}), 'X-Session-Token': SESSION_TOKEN } });
+}
+
+// Device data (SSIDs, logs, versions) is untrusted. Render it only through these text helpers.
+function setLines(el, lines) {
+    el.replaceChildren();
+    lines.forEach((line, i) => {
+        if (i > 0) el.appendChild(document.createElement('br'));
+        el.appendChild(document.createTextNode(line));
+    });
+}
+
+function setBadge(el, badgeClass, text) {
+    const badge = document.createElement('span');
+    badge.className = `badge ${badgeClass}`;
+    badge.textContent = text;
+    el.replaceChildren(badge);
+}
+
+function setFileLabel(id, file, size) {
+    const name = document.createElement('strong');
+    name.textContent = file.name;
+    document.getElementById(id).replaceChildren('Selected: ', name, ` (${size})`);
+}
+
+const LOG_TAGS = { SUCCESS: 'badge badge-success', ERROR: 'badge badge-danger', INFO: 'badge badge-pending', DEBUG: '' };
+
+function renderLogLine(line, time, msg) {
+    const stamp = document.createElement('span');
+    stamp.style.cssText = 'color:var(--text-muted);margin-right:8px;font-size:10px;font-family:var(--font-mono);';
+    stamp.textContent = time;
+    line.replaceChildren(stamp);
+    for (const part of msg.split(/(\[(?:SUCCESS|ERROR|INFO|DEBUG)\])/)) {
+        const tag = part.startsWith('[') ? part.slice(1, -1) : '';
+        if (tag in LOG_TAGS) {
+            const badge = document.createElement('span');
+            badge.className = LOG_TAGS[tag];
+            badge.style.cssText = `font-size:9px;margin-right:4px;${tag === 'DEBUG' ? 'color:#94a3b8;' : ''}`;
+            badge.textContent = tag === 'DEBUG' ? part : tag;
+            line.appendChild(badge);
+        } else if (part) {
+            line.appendChild(document.createTextNode(part));
+        }
+    }
+}
+
+// The page policy blocks inline handlers, so the markup names an entry of this table instead.
+const UI_ACTIONS = {
+    toggleTheme: () => toggleTheme(),
+    openSettingsModal: () => openSettingsModal(),
+    closeSettingsModal: () => closeSettingsModal(),
+    saveSettingsModal: () => saveSettingsModal(),
+    switchCategory: (el, arg) => switchCategory(arg),
+    onActionChange: () => onActionChange(),
+    pasteAndCleanIps: () => pasteAndCleanIps(),
+    updateIpStats: () => updateIpStats(),
+    openTemplateModal: () => openTemplateModal(),
+    closeTemplateModal: () => closeTemplateModal(),
+    cancelTemplateEdit: () => cancelTemplateEdit(),
+    saveOrUpdateTemplate: () => saveOrUpdateTemplate(),
+    saveTemplateOnEnter: (el, arg, event) => { if (event.key === 'Enter') saveOrUpdateTemplate(); },
+    templateSelected: () => { onTemplateSelect(); saveCurrentConfig(); },
+    onStandardPasswordInputChange: (el) => onStandardPasswordInputChange(el.value),
+    togglePasswordVisibility: (el, arg) => togglePasswordVisibility(arg, el),
+    openFilePicker: (el, arg, event) => { if (event.target.id !== arg) document.getElementById(arg).click(); },
+    onFirmwareFileSelected: (el) => onFirmwareFileSelected(el),
+    onBackupFileSelected: (el) => onBackupFileSelected(el),
+    executeSequence: () => executeSequence(),
+    cancelSequence: () => cancelSequence(),
+    switchOutputTab: (el, arg) => switchOutputTab(arg),
+    filterResults: (el, arg) => filterResults(arg),
+    setLogFilter: (el, arg) => setLogFilter(arg),
+    applyLogFilter: () => applyLogFilter(),
+    toggleAutoScroll: () => toggleAutoScroll(),
+    exportLogsToFile: () => exportLogsToFile(),
+    clearLogs: () => clearLogs(),
+    retryFailedIps: () => retryFailedIps(),
+    openLatestExcel: () => openLatestExcel(),
+    exportRmsCsv: () => exportRmsCsv(),
+    openResultsFolder: () => openResultsFolder(),
+    changeDefaultTheme: (el) => changeDefaultTheme(el.value),
+    changeFontFamily: (el) => changeFontFamily(el.value),
+    changeFontSize: (el) => changeFontSize(el.value),
+    changeDefaultWorkers: (el) => changeDefaultWorkers(el.value),
+    changeDefaultPorts: () => changeDefaultPorts(),
+    openWorkspaceFolder: () => openWorkspaceFolder(),
+    changeWorkspaceDir: (el) => changeWorkspaceDir(el.value),
+    browseFolderFor: (el, arg) => browseFolderFor(arg),
+    checkForAppUpdate: () => checkForAppUpdate(false),
+    installAppUpdate: () => installAppUpdate(),
+    openExternalUrl: (el, arg, event) => openExternalUrl(event, arg),
+    submitFirstRunSetup: () => submitFirstRunSetup(),
+    closeRebootConfirmModal: () => closeRebootConfirmModal(),
+    executeRebootDevice: () => executeRebootDevice()
+};
+
+function bindUiActions() {
+    for (const type of ['click', 'change', 'input', 'keydown']) {
+        document.querySelectorAll(`[data-${type}]`).forEach(el => {
+            const action = UI_ACTIONS[el.getAttribute(`data-${type}`)];
+            el.addEventListener(type, event => action(el, el.dataset.arg, event));
+        });
+    }
+}
+
 let eventSource = null;
 let currentTemplates = [];
 let currentStandardPasswords = ['qwerty123', 'qwerty123!'];
@@ -337,7 +445,7 @@ async function saveCurrentConfig() {
     }
 
     try {
-        await fetch('/api/templates', {
+        await apiFetch('/api/templates', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -358,6 +466,7 @@ async function saveCurrentConfig() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    bindUiActions();
     initSettings();
     loadTemplates();
     updateIpStats();
@@ -734,7 +843,7 @@ async function pasteAndCleanIps() {
 
 async function loadTemplates() {
     try {
-        const res = await fetch('/api/templates');
+        const res = await apiFetch('/api/templates');
         if (res.ok) {
             const data = await res.json();
             currentTemplates = data.templates || [];
@@ -1007,19 +1116,19 @@ async function changeWorkspaceDir(val, persist = true) {
 
 async function openWorkspaceFolder() {
     try {
-        await fetch('/api/open-workspace-dir', { method: 'POST' });
+        await apiFetch('/api/open-workspace-dir', { method: 'POST' });
     } catch (_) {}
 }
 
 async function openResultsFolder() {
     try {
-        await fetch('/api/open-results-dir', { method: 'POST' });
+        await apiFetch('/api/open-results-dir', { method: 'POST' });
     } catch (_) {}
 }
 
 async function openTemplatesFolder() {
     try {
-        await fetch('/api/open-templates-dir', { method: 'POST' });
+        await apiFetch('/api/open-templates-dir', { method: 'POST' });
     } catch (_) {}
 }
 
@@ -1029,7 +1138,7 @@ async function openExternalUrl(event, url) {
         event.stopPropagation();
     }
     try {
-        const res = await fetch('/api/open-url', {
+        const res = await apiFetch('/api/open-url', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url: url })
@@ -1055,7 +1164,7 @@ async function checkForAppUpdate(silent = false) {
     }
 
     try {
-        const res = await fetch('/api/check-update');
+        const res = await apiFetch('/api/check-update');
         if (!res.ok) {
             if (!silent) {
                 if (banner) {
@@ -1148,10 +1257,9 @@ async function installAppUpdate() {
     const progContainer = document.getElementById('updateProgressContainer');
     if (progContainer) progContainer.style.display = 'flex';
 
-    startLogStream();
-
     try {
-        const res = await fetch('/api/apply-update', { method: 'POST' });
+        await startLogStream();
+        const res = await apiFetch('/api/apply-update', { method: 'POST' });
         if (!res.ok) {
             const err = await res.json().catch(() => ({}));
             alert('Failed to start update: ' + (err.message || res.statusText));
@@ -1171,7 +1279,7 @@ async function installAppUpdate() {
 
 async function browseFolderFor(targetInputId) {
     try {
-        const res = await fetch('/api/browse-folder', { method: 'POST' });
+        const res = await apiFetch('/api/browse-folder', { method: 'POST' });
         if (res.ok) {
             const data = await res.json();
             if (data && data.path) {
@@ -1189,7 +1297,7 @@ async function submitFirstRunSetup() {
         return;
     }
     try {
-        const res = await fetch('/api/setup', {
+        const res = await apiFetch('/api/setup', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ workspace_dir: wsDir })
@@ -1212,14 +1320,14 @@ async function saveTemplates() {
 function onFirmwareFileSelected(input) {
     if (input.files && input.files[0]) {
         const file = input.files[0];
-        document.getElementById('firmwareFileLabel').innerHTML = `Selected: <strong>${file.name}</strong> (${(file.size / 1024 / 1024).toFixed(2)} MB)`;
+        setFileLabel('firmwareFileLabel', file, `${(file.size / 1024 / 1024).toFixed(2)} MB`);
     }
 }
 
 function onBackupFileSelected(input) {
     if (input.files && input.files[0]) {
         const file = input.files[0];
-        document.getElementById('backupFileLabel').innerHTML = `Selected: <strong>${file.name}</strong> (${(file.size / 1024).toFixed(1)} KB)`;
+        setFileLabel('backupFileLabel', file, `${(file.size / 1024).toFixed(1)} KB`);
     }
 }
 
@@ -1300,10 +1408,11 @@ function prepareTableRows(ips) {
         }
         tr.innerHTML = `
             <td style="color: var(--text-secondary);">${idx + 1}</td>
-            <td class="copyable">${item}</td>
+            <td class="copyable"></td>
             <td><span class="badge badge-pending">Pending</span></td>
             ${dashes}
         `;
+        tr.children[1].textContent = item;
         frag.appendChild(tr);
     });
     tbody.appendChild(frag);
@@ -1329,6 +1438,11 @@ async function executeSequence(ipsToRun = null) {
     const backupInput = document.getElementById('backupFileInput');
     if (action === 'restore_config' && (!backupInput.files || !backupInput.files[0])) {
         alert('Please select a backup (.tar.gz) file first.');
+        return;
+    }
+
+    const enableMacFilter = action === 'add_mac' && document.getElementById('enableMacFilter').checked;
+    if (enableMacFilter && !confirm(`Turn on the MAC whitelist on ${ips.length} device(s)? Every Wi-Fi client that is not listed will be disconnected.`)) {
         return;
     }
 
@@ -1386,6 +1500,7 @@ async function executeSequence(ipsToRun = null) {
     formData.append('ips', ips.join('\n'));
     formData.append('passwords', passwords);
     formData.append('mac_addresses', macs);
+    formData.append('enable_mac_filter', enableMacFilter ? 'true' : 'false');
     formData.append('username', username);
     formData.append('port', port);
     formData.append('workers', workers);
@@ -1406,21 +1521,24 @@ async function executeSequence(ipsToRun = null) {
     }
 
     try {
-        const res = await fetch('/api/start', { method: 'POST', body: formData });
+        // Listen first: fast failures are reported before the start request returns.
+        await startLogStream();
+        const res = await apiFetch('/api/start', { method: 'POST', body: formData });
         if (!res.ok) {
+            if (eventSource) eventSource.close();
             let errMsg = 'Failed to start automation';
+            const body = await res.text();
             try {
-                const err = await res.json();
+                const err = JSON.parse(body);
                 errMsg = err.error || err.message || errMsg;
             } catch (_) {
-                errMsg = (await res.text()) || `HTTP ${res.status}`;
+                errMsg = body || `HTTP ${res.status}`;
             }
             alert(errMsg);
             resetExecutionUI();
             setEngineStatus('Engine Ready', '');
             return;
         }
-        startLogStream();
     } catch (e) {
         alert('Request failed: ' + (e.message || e));
         resetExecutionUI();
@@ -1456,7 +1574,7 @@ async function cancelSequence() {
     showCancellingState();
     appendConsoleLog('[INFO] Cancellation requested. Aborting workers and finalizing...');
     try {
-        await fetch('/api/stop', { method: 'POST' });
+        await apiFetch('/api/stop', { method: 'POST' });
     } catch (_) {}
     setTimeout(() => {
         if (isCancelling) {
@@ -1517,7 +1635,7 @@ function flushDomUpdates() {
 
 function startLogStream() {
     if (eventSource) eventSource.close();
-    eventSource = new EventSource('/api/stream');
+    eventSource = new EventSource('/api/stream?token=' + encodeURIComponent(SESSION_TOKEN));
 
     eventSource.onmessage = (event) => {
         const data = event.data;
@@ -1580,11 +1698,16 @@ function startLogStream() {
         }
     };
 
-    eventSource.onerror = () => {
-        eventSource.close();
-        setEngineStatus('Engine Ready', '');
-        resetExecutionUI();
-    };
+    const source = eventSource;
+    return new Promise((resolve, reject) => {
+        source.onopen = () => resolve();
+        source.onerror = () => {
+            source.close();
+            setEngineStatus('Engine Ready', '');
+            resetExecutionUI();
+            reject(new Error('Cannot open the live log stream'));
+        };
+    });
 }
 
 function applyResultPayload(raw) {
@@ -1634,7 +1757,7 @@ function applyResultPayload(raw) {
             else execFailed++;
         }
         tr.setAttribute('data-status', isSuccess ? 'Success' : 'Failed');
-        tr.children[2].innerHTML = `<span class="badge ${badgeClass}">${status}</span>`;
+        setBadge(tr.children[2], badgeClass, status);
 
         if (details.length > 0) {
             while (tr.children.length > 3) {
@@ -1644,7 +1767,7 @@ function applyResultPayload(raw) {
             if (action === 'check_wifi') {
                 const tdMac = document.createElement('td');
                 tdMac.className = 'copyable';
-                tdMac.innerHTML = isSuccess ? (details[0] || '-').replace(/\n/g, '<br>') : '-';
+                setLines(tdMac, isSuccess ? (details[0] || '-').split('\n') : ['-']);
                 tr.appendChild(tdMac);
 
                 const ssidPairs = isSuccess ? details.slice(1) : [];
@@ -1661,7 +1784,7 @@ function applyResultPayload(raw) {
                     }
                 }
                 if (isSuccess) {
-                    tdSsid.innerHTML = ssidLines.length > 0 ? ssidLines.join('<br>') : '-';
+                    setLines(tdSsid, ssidLines.length > 0 ? ssidLines : ['-']);
                 } else {
                     tdSsid.innerText = details[0] || 'Failed';
                 }
@@ -1695,7 +1818,7 @@ function applyResultPayload(raw) {
             } else if (action === 'add_mac') {
                 const tdMac = document.createElement('td');
                 tdMac.className = 'copyable';
-                tdMac.innerHTML = isSuccess ? (details[0] || '-').replace(/\n/g, '<br>') : '-';
+                setLines(tdMac, isSuccess ? (details[0] || '-').split('\n') : ['-']);
                 tr.appendChild(tdMac);
 
                 const tdDetail = document.createElement('td');
@@ -1837,7 +1960,7 @@ function applyResultPayload(raw) {
                     }
                 }
                 if (isSuccess) {
-                    tdSsid.innerHTML = ssidLines.length > 0 ? ssidLines.join('<br>') : '-';
+                    setLines(tdSsid, ssidLines.length > 0 ? ssidLines : ['-']);
                 } else {
                     tdSsid.innerText = details[0] || 'Failed';
                 }
@@ -2003,17 +2126,11 @@ function appendConsoleLog(msg) {
 
     storedLogs.push({ time, msg, level });
 
-    let formatted = msg
-        .replace(/\[SUCCESS\]/g, `<span class="badge badge-success" style="font-size:9px;margin-right:4px;">SUCCESS</span>`)
-        .replace(/\[ERROR\]/g, `<span class="badge badge-danger" style="font-size:9px;margin-right:4px;">ERROR</span>`)
-        .replace(/\[INFO\]/g, `<span class="badge badge-pending" style="font-size:9px;margin-right:4px;">INFO</span>`)
-        .replace(/\[DEBUG\]/g, `<span style="color:#94a3b8;font-size:9px;margin-right:4px;">[DEBUG]</span>`);
-
     const line = document.createElement('div');
     line.className = 'log-line';
     line.setAttribute('data-level', level);
     line.setAttribute('data-text', msg.toLowerCase());
-    line.innerHTML = `<span style="color:var(--text-muted);margin-right:8px;font-size:10px;font-family:var(--font-mono);">${time}</span>${formatted}`;
+    renderLogLine(line, time, msg);
 
     if (!matchesCurrentLogFilter(level, msg.toLowerCase())) {
         line.style.display = 'none';
@@ -2028,12 +2145,6 @@ function updateProgressLog(ip, msg) {
     const safeId = 'scp_prog_' + ip.replace(/[^a-zA-Z0-9_-]/g, '_');
     let line = document.getElementById(safeId);
     const time = new Date().toLocaleTimeString();
-    let formatted = msg
-        .replace(/\[SUCCESS\]/g, `<span class="badge badge-success" style="font-size:9px;margin-right:4px;">SUCCESS</span>`)
-        .replace(/\[ERROR\]/g, `<span class="badge badge-danger" style="font-size:9px;margin-right:4px;">ERROR</span>`)
-        .replace(/\[INFO\]/g, `<span class="badge badge-pending" style="font-size:9px;margin-right:4px;">INFO</span>`)
-        .replace(/\[DEBUG\]/g, `<span style="color:#94a3b8;font-size:9px;margin-right:4px;">[DEBUG]</span>`);
-
     if (!line) {
         line = document.createElement('div');
         line.id = safeId;
@@ -2042,7 +2153,7 @@ function updateProgressLog(ip, msg) {
         line.setAttribute('data-text', msg.toLowerCase());
         container.appendChild(line);
     }
-    line.innerHTML = `<span style="color:var(--text-muted);margin-right:8px;font-size:10px;font-family:var(--font-mono);">${time}</span>${formatted}`;
+    renderLogLine(line, time, msg);
     if (autoScrollEnabled) {
         container.scrollTop = container.scrollHeight;
     }
@@ -2218,7 +2329,7 @@ function retryFailedIps() {
 async function openLatestExcel() {
     if (!latestExcelFilename) return;
     try {
-        await fetch(`/api/open/${encodeURIComponent(latestExcelFilename)}`);
+        await apiFetch(`/api/open/${encodeURIComponent(latestExcelFilename)}`);
     } catch (_) {}
 }
 
@@ -2263,7 +2374,7 @@ async function executeRebootDevice() {
         const rawPwds = document.getElementById('passwords')?.value || '';
         const passwords = rawPwds.split(',').map(p => p.trim()).filter(Boolean);
 
-        const res = await fetch('/api/reboot', {
+        const res = await apiFetch('/api/reboot', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

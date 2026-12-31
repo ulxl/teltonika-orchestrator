@@ -1,5 +1,7 @@
 use axum::{
-    extract::{DefaultBodyLimit, Multipart, Path, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Request, State},
+    http::header,
+    middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
         Response,
@@ -26,9 +28,55 @@ pub struct AppState {
     pub tx_stream: broadcast::Sender<String>,
     pub results_store: Arc<Mutex<HashMap<String, DeviceRecord>>>,
     pub all_input_ips: Arc<Mutex<Vec<String>>>,
+    pub session_token: Arc<str>,
 }
 
-pub fn create_router(state: AppState) -> Router {
+pub fn generate_session_token() -> String {
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+#[derive(Clone)]
+struct ApiGuard {
+    token: Arc<str>,
+    port: u16,
+}
+
+/// EventSource cannot send headers, so only the stream route accepts the token in the query string.
+fn request_token(req: &Request) -> Option<&str> {
+    if let Some(value) = req.headers().get("x-session-token") {
+        return value.to_str().ok();
+    }
+    if req.uri().path() == "/api/stream" {
+        return req.uri().query()?.split('&').find_map(|pair| pair.strip_prefix("token="));
+    }
+    None
+}
+
+async fn guard_requests(State(guard): State<ApiGuard>, req: Request, next: Next) -> Response {
+    let deny = |status: u16, message: &'static str| Response::builder().status(status).body(message.into()).unwrap();
+    let hosts = [format!("127.0.0.1:{}", guard.port), format!("localhost:{}", guard.port)];
+
+    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok());
+    if !host.is_some_and(|h| hosts.iter().any(|allowed| allowed == h)) {
+        return deny(403, "Host not allowed");
+    }
+    if let Some(origin) = req.headers().get(header::ORIGIN) {
+        let origin_host = origin.to_str().ok().and_then(|o| o.strip_prefix("http://"));
+        if !origin_host.is_some_and(|o| hosts.iter().any(|allowed| allowed == o)) {
+            return deny(403, "Origin not allowed");
+        }
+    }
+    if req.uri().path().starts_with("/api/") && request_token(&req) != Some(&*guard.token) {
+        return deny(401, "Missing or invalid session token");
+    }
+    next.run(req).await
+}
+
+pub fn create_router(state: AppState, port: u16) -> Router {
+    let guard = ApiGuard { token: state.session_token.clone(), port };
     Router::new()
         .route("/", get(serve_index))
         .route("/app.js", get(serve_js))
@@ -47,12 +95,20 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/open/{filename}", get(open_file))
         .route("/api/open-results-dir", post(open_results_dir))
         .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(guard, guard_requests))
         .with_state(state)
 }
+
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; \
+img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
+font-src https://fonts.gstatic.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 async fn serve_index() -> Response {
     Response::builder()
         .header("content-type", "text/html; charset=utf-8")
+        .header("content-security-policy", CONTENT_SECURITY_POLICY)
+        .header("referrer-policy", "no-referrer")
+        .header("x-content-type-options", "nosniff")
         .header("cache-control", "no-cache, no-store, must-revalidate")
         .header("pragma", "no-cache")
         .header("expires", "0")
@@ -104,6 +160,7 @@ async fn start_job(
     let mut port = "443".to_string();
     let mut workers = 5usize;
     let mut is_retry = false;
+    let mut enable_mac_filter = false;
     let mut firmware_path_opt: Option<String> = None;
     let mut backup_path_opt: Option<String> = None;
     let mut standard_password_override: Option<String> = None;
@@ -130,6 +187,8 @@ async fn start_job(
             }
         } else if name == "is_retry" {
             is_retry = field.text().await.unwrap_or_default() == "true";
+        } else if name == "enable_mac_filter" {
+            enable_mac_filter = field.text().await.unwrap_or_default() == "true";
         } else if name == "firmware_file" {
             let bytes = field.bytes().await.unwrap_or_default();
             if !bytes.is_empty() {
@@ -243,6 +302,7 @@ async fn start_job(
         passwords,
         standard_passwords,
         mac_addresses,
+        enable_mac_filter,
         username,
         port,
         ssh_port: if cfg.default_ssh_port == 0 { 22 } else { cfg.default_ssh_port },
@@ -499,5 +559,58 @@ async fn reboot_single_endpoint(
             .header("content-type", "application/json")
             .body(json!({ "status": "error", "message": format!("Reboot failed: {}", err) }).to_string().into())
             .unwrap()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    async fn status(method: &str, uri: &str, headers: &[(&str, &str)]) -> u16 {
+        let state = AppState {
+            is_running: Arc::new(AtomicBool::new(false)),
+            tx_stream: broadcast::channel(4).0,
+            results_store: Arc::new(Mutex::new(HashMap::new())),
+            all_input_ips: Arc::new(Mutex::new(Vec::new())),
+            session_token: Arc::from("secret"),
+        };
+        let mut req = Request::builder().method(method).uri(uri);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let res = create_router(state, 5000).oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        res.status().as_u16()
+    }
+
+    const HOST: (&str, &str) = ("host", "127.0.0.1:5000");
+    const TOKEN: (&str, &str) = ("x-session-token", "secret");
+
+    #[tokio::test]
+    async fn api_requires_token() {
+        assert_eq!(status("GET", "/", &[HOST]).await, 200);
+        assert_eq!(status("GET", "/api/templates", &[HOST]).await, 401);
+        assert_eq!(status("GET", "/api/templates", &[HOST, ("x-session-token", "wrong")]).await, 401);
+        assert_eq!(status("GET", "/api/templates?token=secret", &[HOST]).await, 401);
+        assert_eq!(status("GET", "/api/stream", &[HOST]).await, 401);
+        assert_eq!(status("GET", "/api/stream?token=secret", &[HOST]).await, 200);
+        assert_eq!(status("POST", "/api/stop", &[HOST]).await, 401);
+        assert_eq!(status("POST", "/api/stop", &[HOST, TOKEN]).await, 200);
+    }
+
+    #[tokio::test]
+    async fn foreign_host_and_origin_are_rejected() {
+        assert_eq!(status("GET", "/", &[("host", "evil.example:5000")]).await, 403);
+        assert_eq!(status("POST", "/api/stop", &[HOST, TOKEN, ("origin", "https://evil.example")]).await, 403);
+        assert_eq!(status("POST", "/api/stop", &[HOST, TOKEN, ("origin", "null")]).await, 403);
+        assert_eq!(status("POST", "/api/stop", &[HOST, TOKEN, ("origin", "http://127.0.0.1:5000")]).await, 200);
+    }
+
+    #[test]
+    fn session_tokens_are_random() {
+        let token = generate_session_token();
+        assert_eq!(token.len(), 64);
+        assert_ne!(token, generate_session_token());
     }
 }
