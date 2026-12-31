@@ -105,7 +105,7 @@ pub fn save_excel(data: &ExcelExportData, results_dir_str: &str) -> Result<Strin
                     worksheet.write_string_with_format(r, c, val, &cell_format)?;
                 }
             } else if val.starts_with("backups/") && val.ends_with(".tar.gz") {
-                if let Err(_) = worksheet.write_url_with_format(r, c, val.as_str(), &link_format) {
+                if worksheet.write_url_with_format(r, c, val.as_str(), &link_format).is_err() {
                     worksheet.write_string_with_format(r, c, val, &cell_format)?;
                 }
             } else {

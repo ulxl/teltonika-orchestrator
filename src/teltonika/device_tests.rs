@@ -1,11 +1,11 @@
 //! Runs the engine against a fake device (HTTP and SSH on localhost).
+use super::backup::restore_backup;
 use super::*;
-use async_trait::async_trait;
 use axum::extract::State as AxState;
 use axum::http::Uri;
 use axum::Json;
-use russh::server::{Auth, Msg, Session as ServerSession};
-use russh::{Channel, ChannelId, CryptoVec};
+use russh::server::{Auth, ChannelOpenHandle, Msg, Session as ServerSession};
+use russh::{Channel, ChannelId};
 use sha2::Digest;
 use std::sync::Mutex as StdMutex;
 
@@ -26,6 +26,8 @@ struct Device {
     uptime: f64,
     file: Vec<u8>,
     log: Vec<String>,
+    host_key: russh::keys::PrivateKey,
+    login_status: Option<u16>,
 }
 
 type Shared = Arc<StdMutex<Device>>;
@@ -48,6 +50,8 @@ fn device() -> Device {
         uptime: 99999.0,
         file: Vec::new(),
         log: Vec::new(),
+        host_key: test_key(),
+        login_status: None,
     }
 }
 
@@ -55,6 +59,10 @@ async fn http(AxState(dev): AxState<Shared>, method: axum::http::Method, uri: Ur
     let mut d = dev.lock().unwrap();
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let path = uri.path();
+    if let (Some(code), Some("/api/login" | "/login" | "/ubus")) = (d.login_status, Some(uri.path())) {
+        d.log.push(format!("login {}", path));
+        return (axum::http::StatusCode::from_u16(code).unwrap(), Json(json!({})));
+    }
     let reply = |code: u16, val: Value| (axum::http::StatusCode::from_u16(code).unwrap(), Json(val));
     if path == "/ubus" {
         let cmd = body["params"][3]["command"].as_str().unwrap_or("").to_string();
@@ -95,17 +103,17 @@ struct SshMock {
     receiving: bool,
 }
 
-#[async_trait]
 impl russh::server::Handler for SshMock {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, _: &str, password: &str) -> Result<Auth, Self::Error> {
         let ok = self.dev.lock().unwrap().password == password;
-        Ok(if ok { Auth::Accept } else { Auth::Reject { proceed_with_methods: None } })
+        Ok(if ok { Auth::Accept } else { Auth::reject() })
     }
 
-    async fn channel_open_session(&mut self, _: Channel<Msg>, _: &mut ServerSession) -> Result<bool, Self::Error> {
-        Ok(true)
+    async fn channel_open_session(&mut self, _: Channel<Msg>, reply: ChannelOpenHandle, _: &mut ServerSession) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
     }
 
     async fn data(&mut self, _: ChannelId, data: &[u8], _: &mut ServerSession) -> Result<(), Self::Error> {
@@ -163,11 +171,19 @@ impl russh::server::Handler for SshMock {
         } else {
             (0, String::new())
         };
-        session.data(id, CryptoVec::from_slice(out.as_bytes()))?;
+        session.data(id, out.into_bytes())?;
         session.exit_status_request(id, code)?;
         session.close(id)?;
         Ok(())
     }
+}
+
+fn test_key() -> russh::keys::PrivateKey {
+    russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&rand::random()).into()
+}
+
+fn test_client() -> Client {
+    create_http_client(&Gate::https("test.invalid", 1)).unwrap()
 }
 
 /// Starts the fake device and returns its web address and SSH port.
@@ -180,13 +196,15 @@ async fn start(dev: Device) -> (Shared, String, u16) {
 
     let ssh = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ssh_port = ssh.local_addr().unwrap().port();
-    let key = ssh_key::PrivateKey::random(&mut rand::rngs::OsRng, ssh_key::Algorithm::Ed25519).unwrap();
-    let config = Arc::new(russh::server::Config { keys: vec![key], auth_rejection_time: Duration::ZERO, ..Default::default() });
     let shared = dev.clone();
     tokio::spawn(async move {
         while let Ok((stream, _)) = ssh.accept().await {
             let handler = SshMock { dev: shared.clone(), receiving: false };
-            let config = config.clone();
+            let key = shared.lock().unwrap().host_key.clone();
+            let mut config = russh::server::Config::default();
+            config.keys = vec![key];
+            config.auth_rejection_time = Duration::ZERO;
+            let config = Arc::new(config);
             tokio::spawn(async move {
                 if let Ok(running) = russh::server::run_stream(config, stream, handler).await {
                     let _ = running.await;
@@ -227,15 +245,6 @@ fn job(mode: &str, port: String) -> JobParams {
 }
 
 #[test]
-fn targets_are_parsed_strictly() {
-    assert_eq!(parse_target("10.0.0.1:9443"), Ok(("10.0.0.1".into(), Some(9443))));
-    assert_eq!(parse_target("https://10.0.0.1/"), Ok(("10.0.0.1".into(), None)));
-    for bad in ["10.0.0.1:", "10.0.0.1:99999", "10.0.0.1:0", "", "a b", "<img>"] {
-        assert!(parse_target(bad).is_err(), "{}", bad);
-    }
-}
-
-#[test]
 fn only_reads_on_bare_addresses_may_change_port() {
     assert!(allows_port_fallback("verify", false, false));
     assert!(!allows_port_fallback("verify", true, false));
@@ -248,13 +257,12 @@ fn only_reads_on_bare_addresses_may_change_port() {
 #[tokio::test]
 async fn closed_port_never_reaches_another_device() {
     let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
-    let client = create_http_client();
     for mode in ["restore_config", "standardize", "reboot"] {
-        let rec = execute_device_task(&client, format!("127.0.0.1:{}", closed), Arc::new(job(mode, "443".into())), Arc::new(AtomicBool::new(true)), broadcast::channel(64).0).await;
+        let rec = execute_device_task(format!("127.0.0.1:{}", closed), Arc::new(job(mode, "443".into())), Arc::new(AtomicBool::new(true)), broadcast::channel(64).0).await;
         let rec = rec.record;
         assert_eq!((rec.status.as_str(), rec.details[0].as_str()), ("Failed", "Unreachable / Port Closed"));
     }
-    let err = reboot_device_direct(&client, format!("127.0.0.1:{}", closed), "admin", &["old".into()], "443", broadcast::channel(64).0).await;
+    let err = reboot_device_direct(format!("127.0.0.1:{}", closed), "admin", &["old".into()], "443", broadcast::channel(64).0).await;
     assert!(err.unwrap_err().contains("unreachable"));
 }
 
@@ -282,7 +290,7 @@ const WIRELESS: &str = "config wifi-device 'radio0'\n\toption mode 'x'\n\nconfig
 
 #[tokio::test]
 async fn add_mac_over_ubus_touches_only_active_whitelists() {
-    let client = create_http_client();
+    let client = test_client();
     let macs = vec!["AA:BB:CC:DD:EE:FF".to_string()];
     let (dev, base, _) = start(Device { wireless: WIRELESS.into(), ..device() }).await;
     let msg = add_macs(&session!(client, &base, true), &macs, false).await.unwrap();
@@ -301,7 +309,7 @@ async fn add_mac_over_ubus_touches_only_active_whitelists() {
 
 #[tokio::test]
 async fn add_mac_over_rest_reports_partial_and_refused_updates() {
-    let client = create_http_client();
+    let client = test_client();
     let macs = vec!["AA:BB:CC:DD:EE:FF".to_string()];
     let interfaces = json!([
         {"id": "1", "ssid": "Staff", "mode": "ap", "macfilter": "allow", "maclist": ["00:00:00:00:00:01"]},
@@ -320,7 +328,7 @@ async fn add_mac_over_rest_reports_partial_and_refused_updates() {
 
 #[tokio::test]
 async fn ubus_failures_are_errors() {
-    let client = create_http_client();
+    let client = test_client();
     let (_, base, _) = start(Device { ubus_code: 1, ..device() }).await;
     let s = session!(client, &base, true);
     assert!(matches!(s.ubus("reboot", &[]).await, Err(UbusError::Failed(_))));
@@ -332,7 +340,7 @@ async fn ubus_failures_are_errors() {
 
 #[tokio::test]
 async fn password_change_needs_a_working_login() {
-    let client = create_http_client();
+    let client = test_client();
     let tx = broadcast::channel(64).0;
     for (rest_works, ignored, serial, expect_ok) in [
         (true, false, "1111", true),   // REST
@@ -352,7 +360,7 @@ async fn password_change_needs_a_working_login() {
 
 #[tokio::test]
 async fn restore_checks_file_device_and_exit_code() {
-    let client = create_http_client();
+    let client = test_client();
     let tx = broadcast::channel(64).0;
     let mut gz = vec![0x1f, 0x8b];
     gz.extend(vec![7u8; 200_000]);
@@ -430,4 +438,110 @@ async fn cancel_stops_reads_quickly_and_lists_them_as_cancelled() {
     keep_running.store(false, Ordering::Relaxed);
     tokio::time::timeout(Duration::from_secs(2), run).await.expect("cancel took too long").unwrap().unwrap();
     assert!(store.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn login_failures_name_the_real_cause() {
+    let tx = broadcast::channel(256).0;
+    let run = |target: String, passwords: &[&str]| {
+        let passwords = passwords.iter().map(|p| p.to_string()).collect();
+        let params = JobParams { passwords, ..job("verify", "443".into()) };
+        execute_device_task(target, Arc::new(params), Arc::new(AtomicBool::new(true)), tx.clone())
+    };
+    // Accepts connections and hangs up at once.
+    let broken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = broken.local_addr().unwrap().to_string();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = accepted.clone();
+    tokio::spawn(async move {
+        while broken.accept().await.is_ok() {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let detail = run(target, &["a", "b", "c", "d"]).await.record.details[0].clone();
+    assert!(detail.starts_with("No answer during login"), "{}", detail);
+    // One port check and two login attempts, not one per password.
+    assert!(accepted.load(Ordering::SeqCst) <= 3);
+
+    let client = test_client();
+    let (_, base, _) = start(device()).await;
+    assert_eq!(try_login(&client, &base, "admin", "bad", &tx, "x").await.err(), Some(LoginError::Rejected));
+    let (dev, base, _) = start(Device { login_status: Some(404), ..device() }).await;
+    let gate = Gate::https("test.invalid", 2);
+    let res = login(&client, &gate, &base, "admin", &["a".into(), "b".into()], &AtomicBool::new(true), &tx, "x").await;
+    assert_eq!(res.err(), Some(LoginError::Unsupported("HTTP 404".into())));
+    assert_eq!(dev.lock().unwrap().log.len(), 3, "the second password must not be sent");
+}
+
+#[tokio::test]
+async fn changed_ssh_key_stops_before_the_password() {
+    let (dev, _, port) = start(device()).await;
+    let connect = |password: &'static str| ssh::connect("127.0.0.1", port, &["root"], password);
+    assert_eq!(connect("bad").await.err(), Some(LoginError::Rejected));
+    assert!(connect("old").await.is_ok());
+    dev.lock().unwrap().host_key = test_key();
+    assert_eq!(connect("old").await.err(), Some(LoginError::IdentityChanged));
+    assert_eq!(identity::trust_changed(&[("127.0.0.1".into(), Some(1))]), Ok(1));
+    assert!(connect("old").await.is_ok());
+}
+
+#[derive(Debug)]
+struct SwapCert(StdMutex<Arc<rustls::sign::CertifiedKey>>);
+
+impl rustls::server::ResolvesServerCert for SwapCert {
+    fn resolve(&self, _: rustls::server::ClientHello) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(self.0.lock().unwrap().clone())
+    }
+}
+
+/// Runs the whole action over real HTTPS and counts the requests that got through.
+#[tokio::test]
+async fn changed_certificate_stops_before_the_password() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let make = || {
+        let cert = rcgen::generate_simple_self_signed(vec!["device".to_string()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(cert.key_pair.serialize_der()).unwrap();
+        (cert.cert.der().clone(), rustls::crypto::ring::sign::any_supported_type(&key).unwrap())
+    };
+    let (first, second) = (make(), make());
+    let certified = |cert: &rustls::pki_types::CertificateDer<'static>, key: &Arc<dyn rustls::sign::SigningKey>| Arc::new(rustls::sign::CertifiedKey::new(vec![cert.clone()], key.clone()));
+    let shown = Arc::new(SwapCert(StdMutex::new(certified(&first.0, &first.1))));
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(identity::crypto_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(shown.clone());
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = requests.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let Ok(mut tls) = acceptor.accept(stream).await else { continue };
+            let mut buffer = [0u8; 4096];
+            if tls.read(&mut buffer).await.unwrap_or(0) > 0 {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"data":{"token":"t"}}"#;
+                let _ = tls.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await;
+                let _ = tls.shutdown().await;
+            }
+        }
+    });
+    let verify = || async {
+        let before = requests.load(Ordering::SeqCst);
+        let record = execute_device_task(format!("127.0.0.1:{}", port), Arc::new(job("verify", "443".into())), Arc::new(AtomicBool::new(true)), broadcast::channel(64).0).await.record;
+        (record.status, record.details[0].clone(), requests.load(Ordering::SeqCst) > before)
+    };
+    let refused = ("Failed".to_string(), LoginError::IdentityChanged.to_string(), false);
+    assert_eq!(verify().await, ("Success".into(), "old".into(), true));
+    *shown.0.lock().unwrap() = certified(&second.0, &second.1);
+    assert_eq!(verify().await, refused);
+    // The known certificate, shown by someone who does not have its key.
+    *shown.0.lock().unwrap() = certified(&first.0, &second.1);
+    assert_eq!(verify().await, refused);
+    *shown.0.lock().unwrap() = certified(&second.0, &second.1);
+    assert_eq!(verify().await, refused);
+    assert_eq!(identity::trust_changed(&[("127.0.0.1".into(), Some(port))]), Ok(1));
+    assert_eq!(verify().await.0, "Success");
 }

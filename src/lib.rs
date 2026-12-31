@@ -1,7 +1,9 @@
 pub mod config;
 pub mod excel;
+pub mod identity;
 pub mod job;
 pub mod server;
 pub mod ssh;
+pub mod targets;
 pub mod teltonika;
 pub mod updater;

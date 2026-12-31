@@ -1,0 +1,273 @@
+// Password templates.
+
+async function loadTemplates() {
+    try {
+        const res = await apiFetch('/api/templates');
+        if (res.ok) {
+            const data = await res.json();
+            currentTemplates = data.templates || [];
+            configLoaded = true;
+            if (data.workspace_dir) {
+                currentWorkspaceDir = data.workspace_dir;
+                const wsInput = document.getElementById('settingsWorkspaceDir');
+                if (wsInput) wsInput.value = currentWorkspaceDir;
+                try {
+                    localStorage.setItem('teltonika_workspace_dir', currentWorkspaceDir);
+                } catch (_) {}
+            }
+            if (data.results_dir) {
+                currentResultsDir = data.results_dir;
+                try {
+                    localStorage.setItem('teltonika_results_dir', currentResultsDir);
+                } catch (_) {}
+            }
+            if (data.theme) {
+                changeDefaultTheme(data.theme, false);
+            }
+            if (data.font_family) {
+                changeFontFamily(data.font_family, false);
+            }
+            if (data.font_size) {
+                changeFontSize(data.font_size, false);
+            }
+            if (data.default_workers) {
+                document.getElementById('workers').value = data.default_workers;
+                const swInput = document.getElementById('settingsDefaultWorkers');
+                if (swInput) swInput.value = data.default_workers;
+                try {
+                    localStorage.setItem('teltonika_default_workers', data.default_workers);
+                } catch (_) {}
+            }
+            if (data.default_router_port) {
+                const el = document.getElementById('settingsRouterPort');
+                if (el) el.value = data.default_router_port;
+                try { localStorage.setItem('teltonika_default_router_port', data.default_router_port); } catch (_) {}
+            }
+            if (data.default_ap_port) {
+                const el = document.getElementById('settingsApPort');
+                if (el) el.value = data.default_ap_port;
+                try { localStorage.setItem('teltonika_default_ap_port', data.default_ap_port); } catch (_) {}
+            }
+            if (data.default_ssh_port) {
+                const el = document.getElementById('settingsSshPort');
+                if (el) el.value = data.default_ssh_port;
+                try { localStorage.setItem('teltonika_default_ssh_port', data.default_ssh_port); } catch (_) {}
+            }
+            if (Array.isArray(data.bundle_ports) && data.bundle_ports.length > 0) bundlePorts = data.bundle_ports;
+            showBundlePorts();
+            if (data.standard_passwords && Array.isArray(data.standard_passwords) && data.standard_passwords.length > 0) {
+                currentStandardPasswords = data.standard_passwords;
+                const stdInput = document.getElementById('standardPasswordInput');
+                if (stdInput) stdInput.value = currentStandardPasswords.join(', ');
+            }
+            const isAP = document.getElementById('tabAP').classList.contains('active');
+            const portInput = document.getElementById('port');
+            if (portInput) {
+                portInput.value = isAP ? getSavedApPort() : getSavedRouterPort();
+            }
+            renderTemplateSelect(data.active_template);
+            if (data.is_first_run) {
+                const wsInput = document.getElementById('firstRunWorkspaceDir');
+                if (wsInput) wsInput.value = data.suggested_workspace_dir || '';
+                const modal = document.getElementById('firstRunModal');
+                if (modal) modal.style.display = 'flex';
+            }
+            if (data.notice) alert(data.notice);
+        } else {
+            throw new Error(await readError(res));
+        }
+    } catch (e) {
+        alert('Settings could not be loaded, so changes will not be saved. Restart the app to try again.\n\n' + e.message);
+    }
+}
+
+function renderTemplateSelect(activeName) {
+    const sel = document.getElementById('passwordTemplateSelect');
+    if (!sel) return;
+    sel.innerHTML = '';
+    for (let t of currentTemplates) {
+        const opt = document.createElement('option');
+        opt.value = t.name;
+        opt.innerText = t.name;
+        sel.appendChild(opt);
+    }
+    if (activeName && currentTemplates.some(t => t.name === activeName)) {
+        sel.value = activeName;
+    } else if (currentTemplates.length > 0) {
+        sel.value = currentTemplates[0].name;
+    }
+    onTemplateSelect();
+}
+
+function onTemplateSelect() {
+    const sel = document.getElementById('passwordTemplateSelect');
+    const pwdInput = document.getElementById('passwords');
+    if (!sel || !pwdInput) return;
+    const chosen = currentTemplates.find(t => t.name === sel.value);
+    if (chosen) {
+        pwdInput.value = chosen.passwords.join(', ');
+    } else if (currentTemplates.length > 0) {
+        sel.value = currentTemplates[0].name;
+        pwdInput.value = currentTemplates[0].passwords.join(', ');
+    } else {
+        pwdInput.value = '';
+    }
+}
+
+function openTemplateModal() {
+    const list = document.getElementById('templateList');
+    if (!list) return;
+    list.innerHTML = '';
+    for (let t of currentTemplates) {
+        const item = document.createElement('div');
+        item.className = 'template-item';
+
+        const info = document.createElement('div');
+        info.className = 'template-item-info';
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'template-item-name';
+        nameSpan.textContent = t.name;
+
+        info.appendChild(nameSpan);
+
+        const actions = document.createElement('div');
+        actions.style.display = 'flex';
+        actions.style.gap = '6px';
+        actions.style.alignItems = 'center';
+
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'btn btn-secondary btn-sm';
+        editBtn.textContent = 'Edit';
+        editBtn.onclick = () => editTemplate(t.name);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-danger btn-sm';
+        delBtn.textContent = 'Delete';
+        delBtn.onclick = () => deleteTemplate(t.name);
+
+        actions.appendChild(editBtn);
+        actions.appendChild(delBtn);
+
+        item.appendChild(info);
+        item.appendChild(actions);
+        list.appendChild(item);
+    }
+    const pwInput = document.getElementById('newTemplatePasswords');
+    if (pwInput) pwInput.type = 'password';
+    const eyeBtn = document.getElementById('toggleNewTemplatePasswordsBtn');
+    if (eyeBtn) {
+        eyeBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    }
+    document.getElementById('templateModal').style.display = 'flex';
+}
+
+function closeTemplateModal() {
+    cancelTemplateEdit();
+    const pwInput = document.getElementById('newTemplatePasswords');
+    if (pwInput) pwInput.type = 'password';
+    const eyeBtn = document.getElementById('toggleNewTemplatePasswordsBtn');
+    if (eyeBtn) {
+        eyeBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    }
+    document.getElementById('templateModal').style.display = 'none';
+}
+
+function editTemplate(name) {
+    const t = currentTemplates.find(item => item.name === name);
+    if (!t) return;
+    editingTemplateName = t.name;
+    document.getElementById('newTemplateName').value = t.name;
+    const pwInput = document.getElementById('newTemplatePasswords');
+    if (pwInput) {
+        pwInput.value = t.passwords.join(', ');
+        pwInput.type = 'password';
+        pwInput.focus();
+    }
+    const eyeBtn = document.getElementById('toggleNewTemplatePasswordsBtn');
+    if (eyeBtn) {
+        eyeBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    }
+    const title = document.getElementById('templateFormTitle');
+    if (title) title.textContent = `Edit Template: ${t.name}`;
+    const submitBtn = document.getElementById('templateSubmitBtn');
+    if (submitBtn) submitBtn.textContent = 'Save Changes';
+    const cancelBtn = document.getElementById('cancelEditTemplateBtn');
+    if (cancelBtn) cancelBtn.style.display = 'inline-block';
+}
+
+function cancelTemplateEdit() {
+    editingTemplateName = null;
+    const nameInput = document.getElementById('newTemplateName');
+    if (nameInput) nameInput.value = '';
+    const pwInput = document.getElementById('newTemplatePasswords');
+    if (pwInput) {
+        pwInput.value = '';
+        pwInput.type = 'password';
+    }
+    const eyeBtn = document.getElementById('toggleNewTemplatePasswordsBtn');
+    if (eyeBtn) {
+        eyeBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    }
+    const title = document.getElementById('templateFormTitle');
+    if (title) title.textContent = 'Add New Template';
+    const submitBtn = document.getElementById('templateSubmitBtn');
+    if (submitBtn) submitBtn.textContent = 'Add Template';
+    const cancelBtn = document.getElementById('cancelEditTemplateBtn');
+    if (cancelBtn) cancelBtn.style.display = 'none';
+}
+
+async function saveOrUpdateTemplate() {
+    const name = document.getElementById('newTemplateName').value.trim();
+    const pwRaw = document.getElementById('newTemplatePasswords').value.trim();
+    if (!name || !pwRaw) return;
+    const passwords = pwRaw.split(',').map(p => p.trim()).filter(Boolean);
+    if (passwords.length === 0) return;
+
+    if (editingTemplateName) {
+        const idx = currentTemplates.findIndex(t => t.name === editingTemplateName);
+        if (idx !== -1) {
+            currentTemplates[idx] = { name, passwords };
+        } else {
+            currentTemplates.push({ name, passwords });
+        }
+        cancelTemplateEdit();
+    } else {
+        const existing = currentTemplates.find(t => t.name === name);
+        if (existing) {
+            existing.passwords = passwords;
+        } else {
+            currentTemplates.push({ name, passwords });
+        }
+        document.getElementById('newTemplateName').value = '';
+        document.getElementById('newTemplatePasswords').value = '';
+    }
+
+    await saveTemplates();
+    openTemplateModal();
+    renderTemplateSelect(name);
+}
+
+async function addNewTemplate() {
+    await saveOrUpdateTemplate();
+}
+
+async function deleteTemplate(name) {
+    if (!confirm(`Are you sure you want to delete template "${name}"?`)) {
+        return;
+    }
+    if (editingTemplateName === name) {
+        cancelTemplateEdit();
+    }
+    currentTemplates = currentTemplates.filter(t => t.name !== name);
+    await saveTemplates();
+    openTemplateModal();
+    const nextActive = currentTemplates.length > 0 ? currentTemplates[0].name : '';
+    renderTemplateSelect(nextActive);
+}
+
+async function saveTemplates() {
+    await saveCurrentConfig();
+}

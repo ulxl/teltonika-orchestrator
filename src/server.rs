@@ -20,6 +20,7 @@ use tokio_stream::StreamExt;
 
 use crate::config::{results_dir, save_config, try_load_config, AppConfig};
 use crate::job::{JobControl, JobFile};
+use crate::targets::{expand_targets, parse_target};
 use crate::teltonika::{run_automation_sequence, DeviceRecord, JobParams};
 
 #[derive(Clone)]
@@ -80,7 +81,8 @@ pub fn create_router(state: AppState, port: u16) -> Router {
     let guard = ApiGuard { token: state.session_token.clone(), port };
     Router::new()
         .route("/", get(serve_index))
-        .route("/app.js", get(serve_js))
+        .route("/{name}", get(serve_asset))
+        .route("/fonts/{name}", get(serve_font))
         .route("/api/templates", get(get_templates).post(update_templates))
         .route("/api/setup", post(complete_setup))
         .route("/api/browse-folder", post(browse_folder))
@@ -93,6 +95,7 @@ pub fn create_router(state: AppState, port: u16) -> Router {
         .route("/api/start", post(start_job))
         .route("/api/stop", post(stop_job))
         .route("/api/reboot", post(reboot_single_endpoint))
+        .route("/api/trust-devices", post(trust_devices))
         .route("/api/stream", get(stream_logs))
         .route("/api/open/{filename}", get(open_file))
         .route("/api/open-results-dir", post(open_results_dir))
@@ -102,8 +105,7 @@ pub fn create_router(state: AppState, port: u16) -> Router {
 }
 
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; connect-src 'self'; \
-img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
-font-src https://fonts.gstatic.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 async fn serve_index() -> Response {
     Response::builder()
@@ -118,14 +120,50 @@ async fn serve_index() -> Response {
         .unwrap()
 }
 
-async fn serve_js() -> Response {
+/// Style sheet and scripts of the page.
+const ASSETS: [(&str, &str); 9] = [
+    ("styles.css", include_str!("../ui/styles.css")),
+    ("core.js", include_str!("../ui/core.js")),
+    ("settings.js", include_str!("../ui/settings.js")),
+    ("templates.js", include_str!("../ui/templates.js")),
+    ("update.js", include_str!("../ui/update.js")),
+    ("targets.js", include_str!("../ui/targets.js")),
+    ("jobs.js", include_str!("../ui/jobs.js")),
+    ("results.js", include_str!("../ui/results.js")),
+    ("logs.js", include_str!("../ui/logs.js")),
+];
+
+async fn serve_asset(Path(name): Path<String>) -> Response {
+    let Some((_, content)) = ASSETS.iter().find(|(asset, _)| *asset == name) else {
+        return error(404, "Unknown file");
+    };
+    let content_type = if name.ends_with(".css") { "text/css; charset=utf-8" } else { "application/javascript; charset=utf-8" };
     Response::builder()
-        .header("content-type", "application/javascript; charset=utf-8")
+        .header("content-type", content_type)
+        .header("x-content-type-options", "nosniff")
         .header("cache-control", "no-cache, no-store, must-revalidate")
-        .header("pragma", "no-cache")
-        .header("expires", "0")
-        .body(include_str!("../ui/app.js").into())
+        .body((*content).into())
         .unwrap()
+}
+
+/// The fonts are part of the app, so it looks the same without internet.
+const FONTS: [(&str, &[u8]); 5] = [
+    ("geist.woff2", include_bytes!("../ui/fonts/geist.woff2")),
+    ("geist-mono.woff2", include_bytes!("../ui/fonts/geist-mono.woff2")),
+    ("inter.woff2", include_bytes!("../ui/fonts/inter.woff2")),
+    ("plus-jakarta-sans.woff2", include_bytes!("../ui/fonts/plus-jakarta-sans.woff2")),
+    ("plus-jakarta-sans-italic.woff2", include_bytes!("../ui/fonts/plus-jakarta-sans-italic.woff2")),
+];
+
+async fn serve_font(Path(name): Path<String>) -> Response {
+    match FONTS.iter().find(|(font, _)| *font == name) {
+        Some((_, bytes)) => Response::builder()
+            .header("content-type", "font/woff2")
+            .header("cache-control", "max-age=86400")
+            .body((*bytes).into())
+            .unwrap(),
+        None => error(404, "Unknown font"),
+    }
 }
 
 fn error(status: u16, message: &str) -> Response {
@@ -141,6 +179,7 @@ async fn get_templates() -> Result<Json<AppConfig>, Response> {
 }
 
 async fn update_templates(Json(payload): Json<AppConfig>) -> Result<Json<serde_json::Value>, Response> {
+    payload.check().map_err(|e| error(400, &e))?;
     save_config(&payload).map_err(|e| error(500, &e))?;
     Ok(Json(json!({ "status": "ok" })))
 }
@@ -153,6 +192,8 @@ async fn store_upload(field: axum::extract::multipart::Field<'_>, name: &str) ->
     }
     JobFile::create(name, &bytes).map(Some).map_err(|e| error(500, &format!("Cannot store the uploaded file: {}", e)))
 }
+
+const NO_PASSWORD: &str = "No password is set. Add your device passwords under Password Template > Manage.";
 
 async fn start_job(
     State(state): State<AppState>,
@@ -231,32 +272,15 @@ async fn start_job(
         return Err(error(400, "Select a backup file first."));
     }
 
-    let ips: Vec<String> = ips_raw
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
-        .collect();
-
-    if ips.is_empty() {
-        return Err(Response::builder()
-            .status(400)
-            .body("No IP addresses provided".into())
-            .unwrap());
-    }
-
+    let cfg = try_load_config().map_err(|e| error(500, &e))?;
     let is_bundle_mode = mode == "bundle_check" || mode == "reconnect_rms_bundle";
-    let target_items: Vec<String> = if is_bundle_mode && !is_retry {
-        let mut exp = Vec::new();
-        for ip in &ips {
-            let clean_ip = ip.split(':').next().unwrap_or(ip);
-            for p in [6443, 8443, 9443] {
-                exp.push(format!("{}:{}", clean_ip, p));
-            }
-        }
-        exp
-    } else {
-        ips.clone()
-    };
+    let bundle_ports: Vec<u16> = cfg.bundle_ports.iter().map(|b| b.port).collect();
+    // A retry already lists every port as its own target.
+    let expand = (is_bundle_mode && !is_retry).then_some(&bundle_ports[..]);
+    let target_items = expand_targets(&ips_raw, &port, expand).map_err(|e| error(400, &e))?;
+    if target_items.is_empty() {
+        return Err(error(400, "No IP addresses provided"));
+    }
 
     let mut passwords: Vec<String> = passwords_raw
         .split(',')
@@ -264,7 +288,6 @@ async fn start_job(
         .filter(|p| !p.is_empty())
         .collect();
 
-    let cfg = try_load_config().map_err(|e| error(500, &e))?;
     let mut standard_passwords = cfg.standard_passwords.clone();
     if let Some(target_pwds_raw) = standard_password_override {
         let parsed: Vec<String> = target_pwds_raw
@@ -278,6 +301,12 @@ async fn start_job(
     }
     if passwords.is_empty() {
         passwords = standard_passwords.clone();
+    }
+    if passwords.is_empty() {
+        return Err(error(400, NO_PASSWORD));
+    }
+    if mode == "standardize" && standard_passwords.is_empty() {
+        return Err(error(400, "Enter the new standard password first."));
     }
 
     let mac_addresses: Vec<String> = mac_raw
@@ -325,6 +354,18 @@ async fn start_job(
     });
 
     Ok(Json(json!({ "message": "Sequence started" })))
+}
+
+#[derive(serde::Deserialize)]
+struct TrustPayload {
+    targets: Vec<String>,
+}
+
+/// Accepts the certificates and SSH keys that these devices showed in this session.
+async fn trust_devices(Json(payload): Json<TrustPayload>) -> Result<Json<serde_json::Value>, Response> {
+    let targets = payload.targets.iter().map(|t| parse_target(t)).collect::<Result<Vec<_>, _>>().map_err(|e| error(400, &e))?;
+    let trusted = crate::identity::trust_changed(&targets).map_err(|e| error(500, &e))?;
+    Ok(Json(json!({ "trusted": trusted })))
 }
 
 async fn stop_job(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -538,10 +579,12 @@ async fn reboot_single_endpoint(
         }
     }
 
-    let client = crate::teltonika::create_http_client();
+    if candidate_passwords.is_empty() {
+        return Err(error(400, NO_PASSWORD));
+    }
     let tx = state.tx_stream.clone();
 
-    match crate::teltonika::reboot_device_direct(&client, ip, &username, &candidate_passwords, &port, tx).await {
+    match crate::teltonika::reboot_device_direct(ip, &username, &candidate_passwords, &port, tx).await {
         Ok(msg) => Ok(Json(json!({ "status": "ok", "message": msg }))),
         Err(err) => Err(Response::builder()
             .status(500)
@@ -580,6 +623,15 @@ mod tests {
     #[tokio::test]
     async fn api_requires_token() {
         assert_eq!(status("GET", "/", &[HOST]).await, 200);
+        assert_eq!(status("GET", "/fonts/geist.woff2", &[HOST]).await, 200);
+        for tag in include_str!("../ui/index.html").split("<script src=\"").skip(1) {
+            let script = tag.split('"').next().unwrap();
+            assert_eq!(status("GET", script, &[HOST]).await, 200, "{}", script);
+        }
+        assert_eq!(status("GET", "/styles.css", &[HOST]).await, 200);
+        assert_eq!(status("GET", "/other.js", &[HOST]).await, 404);
+        assert_eq!(status("GET", "/fonts/other.woff2", &[HOST]).await, 404);
+        assert_eq!(status("POST", "/api/trust-devices", &[HOST]).await, 401);
         assert_eq!(status("GET", "/api/templates", &[HOST]).await, 401);
         assert_eq!(status("GET", "/api/templates", &[HOST, ("x-session-token", "wrong")]).await, 401);
         assert_eq!(status("GET", "/api/templates?token=secret", &[HOST]).await, 401);

@@ -1,19 +1,26 @@
-use async_trait::async_trait;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub struct SshClientHandler;
+use crate::identity::{Gate, LoginError};
 
-#[async_trait]
+pub struct SshClientHandler {
+    gate: Arc<Gate>,
+}
+
 impl russh::client::Handler for SshClientHandler {
     type Error = russh::Error;
 
-    async fn check_server_key(
-        &mut self,
-        _server_public_key: &ssh_key::PublicKey,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    async fn check_server_key(&mut self, shown: &russh::keys::PublicKeyOrCertificate) -> Result<bool, Self::Error> {
+        let fingerprint = shown.public_key().fingerprint(russh::keys::HashAlg::Sha256).to_string();
+        Ok(self.gate.accept(fingerprint, true))
     }
+}
+
+/// The library defaults plus SHA-1 MACs, which old firmware may still need.
+fn algorithms() -> russh::Preferred {
+    let mut preferred = russh::Preferred::default();
+    preferred.mac.to_mut().extend([russh::mac::HMAC_SHA1_ETM, russh::mac::HMAC_SHA1]);
+    preferred
 }
 
 pub type SshHandle = russh::client::Handle<SshClientHandler>;
@@ -47,28 +54,35 @@ impl SshOutput {
 }
 
 /// Connects and logs in with the first accepted user name.
-pub async fn connect(host: &str, port: u16, users: &[&str], password: &str) -> Result<SshHandle, String> {
-    let config = Arc::new(russh::client::Config {
-        inactivity_timeout: Some(Duration::from_secs(180)),
-        ..Default::default()
-    });
-    let mut handle = tokio::time::timeout(
-        Duration::from_secs(12),
-        russh::client::connect(config, (host, port), SshClientHandler),
-    )
-    .await
-    .map_err(|_| format!("SSH connection timed out on port {}", port))?
-    .map_err(|e| format!("SSH connection error on port {}: {}", port, e))?;
+pub async fn connect(host: &str, port: u16, users: &[&str], password: &str) -> Result<SshHandle, LoginError> {
+    let mut config = russh::client::Config::default();
+    config.inactivity_timeout = Some(Duration::from_secs(180));
+    config.preferred = algorithms();
+    let config = Arc::new(config);
+    let gate = Gate::ssh(host, port);
+    let no_answer = |e: String| LoginError::NoAnswer(format!("SSH port {}: {}", port, e));
+    let handler = SshClientHandler { gate: gate.clone() };
+    let mut handle = match tokio::time::timeout(Duration::from_secs(12), russh::client::connect(config, (host, port), handler)).await {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(russh::Error::UnknownKey)) => return Err(gate.refusal()),
+        Ok(Err(e)) => return Err(no_answer(e.to_string())),
+        Err(_) => return Err(no_answer("timed out".to_string())),
+    };
 
-    for user in users {
+    for (i, user) in users.iter().enumerate() {
         match tokio::time::timeout(Duration::from_secs(12), handle.authenticate_password(*user, password)).await {
-            Ok(Ok(true)) => return Ok(handle),
-            Ok(Ok(false)) => {}
-            Ok(Err(e)) => return Err(format!("SSH authentication error: {}", e)),
-            Err(_) => return Err("SSH authentication timed out".to_string()),
+            Ok(Ok(result)) if result.success() => {
+                gate.remember().map_err(LoginError::Unsupported)?;
+                return Ok(handle);
+            }
+            Ok(Ok(_)) => {}
+            // Some servers hang up after a wrong password.
+            Ok(Err(_)) if i > 0 => break,
+            Ok(Err(e)) => return Err(no_answer(e.to_string())),
+            Err(_) => return Err(no_answer("login timed out".to_string())),
         }
     }
-    Err("SSH password rejected".to_string())
+    Err(LoginError::Rejected)
 }
 
 pub async fn open_exec(handle: &SshHandle, command: &str) -> Result<SshChannel, String> {
@@ -148,4 +162,18 @@ pub async fn upload(
         return Err(format!("Upload incomplete: {} of {} bytes", size.trim(), data.len()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use russh::keys::Algorithm;
+
+    #[test]
+    fn old_firmware_can_still_connect() {
+        let offered = super::algorithms();
+        assert!(offered.kex.contains(&russh::kex::CURVE25519) && offered.kex.contains(&russh::kex::DH_G14_SHA256));
+        assert!(offered.cipher.contains(&russh::cipher::AES_128_CTR) && offered.cipher.contains(&russh::cipher::AES_256_CTR));
+        assert!(offered.mac.contains(&russh::mac::HMAC_SHA256) && offered.mac.contains(&russh::mac::HMAC_SHA1));
+        assert!(offered.key.contains(&Algorithm::Rsa { hash: None }) && offered.key.contains(&Algorithm::Ed25519));
+    }
 }

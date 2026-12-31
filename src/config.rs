@@ -9,11 +9,18 @@ pub struct PasswordTemplate {
     pub passwords: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BundlePort {
+    pub port: u16,
+    /// Used in the device name of the RMS export.
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub active_template: String,
     pub templates: Vec<PasswordTemplate>,
-    #[serde(default = "default_standard_passwords")]
+    #[serde(default)]
     pub standard_passwords: Vec<String>,
     #[serde(default = "default_results_dir")]
     pub results_dir: String,
@@ -37,6 +44,9 @@ pub struct AppConfig {
     pub default_ap_port: u16,
     #[serde(default = "default_port_22")]
     pub default_ssh_port: u16,
+    /// Forwarded ports of the devices behind one address, used by the bundle actions.
+    #[serde(default = "default_bundle_ports")]
+    pub bundle_ports: Vec<BundlePort>,
     /// Message about a repaired settings file. Shown once, never saved.
     #[serde(default)]
     pub notice: String,
@@ -75,8 +85,24 @@ fn default_port_22() -> u16 {
     22
 }
 
-fn default_standard_passwords() -> Vec<String> {
-    vec!["qwerty123".to_string(), "qwerty123!".to_string()]
+fn default_bundle_ports() -> Vec<BundlePort> {
+    [(6443, "AP"), (8443, "Modem"), (9443, "Backup")].map(|(port, name)| BundlePort { port, name: name.to_string() }).to_vec()
+}
+
+impl AppConfig {
+    /// Refuses values that no action could use.
+    pub fn check(&self) -> Result<(), String> {
+        let mut ports = std::collections::HashSet::new();
+        for entry in &self.bundle_ports {
+            if entry.port == 0 || !ports.insert(entry.port) {
+                return Err(format!("Bundle port {} is invalid or listed twice", entry.port));
+            }
+            if entry.name.trim().is_empty() {
+                return Err(format!("Bundle port {} needs a name", entry.port));
+            }
+        }
+        if ports.is_empty() { Err("At least one bundle port is needed".to_string()) } else { Ok(()) }
+    }
 }
 
 impl Default for AppConfig {
@@ -86,13 +112,10 @@ impl Default for AppConfig {
             templates: vec![
                 PasswordTemplate {
                     name: "Default".to_string(),
-                    passwords: vec![
-                        "qwerty123".to_string(),
-                        "qwerty123!".to_string(),
-                    ],
+                    passwords: Vec::new(),
                 },
             ],
-            standard_passwords: vec!["qwerty123".to_string(), "qwerty123!".to_string()],
+            standard_passwords: Vec::new(),
             results_dir: "results".to_string(),
             workspace_dir: String::new(),
             theme: "system".to_string(),
@@ -104,6 +127,7 @@ impl Default for AppConfig {
             default_router_port: 443,
             default_ap_port: 443,
             default_ssh_port: 22,
+            bundle_ports: default_bundle_ports(),
             notice: String::new(),
         }
     }
@@ -128,16 +152,14 @@ pub fn get_appdata_dir() -> PathBuf {
 
 pub fn get_workspace_dir() -> Option<PathBuf> {
     let pointer_file = get_appdata_dir().join("workspace.json");
-    if pointer_file.exists() {
-        if let Ok(content) = fs::read_to_string(&pointer_file) {
-            if let Ok(ptr) = serde_json::from_str::<WorkspacePointer>(&content) {
+    if pointer_file.exists()
+        && let Ok(content) = fs::read_to_string(&pointer_file)
+            && let Ok(ptr) = serde_json::from_str::<WorkspacePointer>(&content) {
                 let p = PathBuf::from(&ptr.workspace_dir);
                 if p.exists() {
                     return Some(p);
                 }
             }
-        }
-    }
     None
 }
 
@@ -184,7 +206,7 @@ fn keep_copy(path: &Path, reason: &str) -> std::io::Result<PathBuf> {
 }
 
 /// Writes to a second file first. A crash leaves either the old or the new content.
-fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
     let mut file = fs::File::create(&tmp)?;
@@ -400,9 +422,22 @@ mod tests {
     }
 
     #[test]
-    fn test_standard_passwords_default() {
-        let json_str = r#"{"active_template":"Default","templates":[]}"#;
-        let cfg: AppConfig = serde_json::from_str(json_str).unwrap();
-        assert_eq!(cfg.standard_passwords, vec!["qwerty123", "qwerty123!"]);
+    fn older_settings_files_still_load() {
+        let cfg: AppConfig = serde_json::from_str(r#"{"active_template":"Default","templates":[]}"#).unwrap();
+        assert!(cfg.standard_passwords.is_empty(), "no password may be built in");
+        assert_eq!(cfg.bundle_ports.iter().map(|b| b.port).collect::<Vec<_>>(), [6443, 8443, 9443]);
+        cfg.check().unwrap();
+    }
+
+    #[test]
+    fn unusable_bundle_ports_are_refused() {
+        let with = |ports: &[(u16, &str)]| AppConfig {
+            bundle_ports: ports.iter().map(|(port, name)| BundlePort { port: *port, name: name.to_string() }).collect(),
+            ..Default::default()
+        };
+        assert!(with(&[(1, "A"), (2, "B")]).check().is_ok());
+        for bad in [&[][..], &[(0, "A")], &[(1, "A"), (1, "B")], &[(1, " ")]] {
+            assert!(with(bad).check().is_err(), "{:?}", bad);
+        }
     }
 }

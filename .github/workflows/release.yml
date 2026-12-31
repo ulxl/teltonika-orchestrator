@@ -12,18 +12,47 @@ jobs:
   build:
     name: Build & Release Executable
     runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Check version and signing key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error::Add the secret UPDATE_SIGNING_KEY under Settings > Secrets and variables > Actions"
+            exit 1
+          fi
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Test
+        run: cargo test --locked
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --release --locked --bin teltonika-orchestrator --example sign_release
+
+      - name: Sign release binary
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: ./target/release/examples/sign_release.exe sign target/release/teltonika-orchestrator.exe "$GITHUB_REF_NAME"
 
       - name: Create Release and Upload Asset
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          files: target/release/teltonika-orchestrator.exe
+          files: |
+            target/release/teltonika-orchestrator.exe
+            target/release/teltonika-orchestrator.exe.sig
+          fail_on_unmatched_files: true
           body_path: RELEASE_NOTES.md

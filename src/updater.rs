@@ -15,12 +15,14 @@ pub struct CheckUpdateResult {
     pub published_at: String,
     pub download_url: String,
     pub asset_size: u64,
+    /// Address of the signature file. Empty when the release is not signed.
+    pub signature_url: String,
 }
 
 pub fn parse_version(v: &str) -> (u32, u32, u32) {
     let clean = v.trim().trim_start_matches('v').trim_start_matches('V');
     let parts: Vec<&str> = clean.split('.').collect();
-    let major = parts.get(0).and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
+    let major = parts.first().and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
     let minor = parts.get(1).and_then(|p| p.parse::<u32>().ok()).unwrap_or(0);
     let patch = parts.get(2).and_then(|p| {
         let numeric: String = p.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -96,17 +98,17 @@ pub async fn check_for_updates() -> Result<CheckUpdateResult, String> {
 
     let mut download_url = String::new();
     let mut asset_size = 0u64;
+    let mut signature_url = String::new();
 
     if let Some(assets) = val.get("assets").and_then(|v| v.as_array()) {
         for asset in assets {
             let name = asset.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let url = asset.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if name == "teltonika-orchestrator.exe" {
-                download_url = asset.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                download_url = url;
                 asset_size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-                break;
-            } else if name == "rust-app.exe" && download_url.is_empty() {
-                download_url = asset.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                asset_size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+            } else if name == "teltonika-orchestrator.exe.sig" {
+                signature_url = url;
             }
         }
     }
@@ -123,7 +125,57 @@ pub async fn check_for_updates() -> Result<CheckUpdateResult, String> {
         published_at,
         download_url,
         asset_size,
+        signature_url,
     })
+}
+
+/// Public half of the release key. The private half exists only as a secret of the release workflow.
+const RELEASE_KEY: &str = "02Zvj9SYq+WgZqadwIKwnNnevRWaqeAbRCG4etYpWgk=";
+
+/// Includes the version, so an old signed release cannot be offered as a new one.
+fn signed_message(version: &str, exe: &[u8]) -> Vec<u8> {
+    use sha2::Digest;
+    let (major, minor, patch) = parse_version(version);
+    let hash: String = sha2::Sha256::digest(exe).iter().map(|b| format!("{:02x}", b)).collect();
+    format!("teltonika-orchestrator {}.{}.{} sha256:{}", major, minor, patch, hash).into_bytes()
+}
+
+pub fn sign_release(key: &ed25519_dalek::SigningKey, version: &str, exe: &[u8]) -> String {
+    use base64::Engine;
+    use ed25519_dalek::Signer;
+    base64::engine::general_purpose::STANDARD.encode(key.sign(&signed_message(version, exe)).to_bytes())
+}
+
+fn check_signature(public_key: &str, version: &str, exe: &[u8], signature: &str) -> Result<(), String> {
+    use base64::Engine;
+    let decode = |text: &str| base64::engine::general_purpose::STANDARD.decode(text.trim()).ok();
+    let key = decode(public_key)
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .and_then(|b| ed25519_dalek::VerifyingKey::from_bytes(&b).ok())
+        .ok_or("The built-in release key is not valid.")?;
+    let signature = decode(signature).and_then(|b| ed25519_dalek::Signature::from_slice(&b).ok());
+    match signature {
+        Some(s) if key.verify_strict(&signed_message(version, exe), &s).is_ok() => Ok(()),
+        _ => Err("The update has no valid signature, so it was not installed.".to_string()),
+    }
+}
+
+/// Fails unless `signature` was made with the release key for exactly this version and file.
+pub fn verify_release(version: &str, exe: &[u8], signature: &str) -> Result<(), String> {
+    check_signature(RELEASE_KEY, version, exe, signature)
+}
+
+async fn download_signature(url: &str) -> Result<String, String> {
+    if url.is_empty() {
+        return Err("This release is not signed, so it was not installed.".to_string());
+    }
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+    let sent = client.get(url).header("User-Agent", "teltonika-orchestrator-updater").send().await;
+    let text = match sent.and_then(|res| res.error_for_status()) {
+        Ok(res) => res.text().await,
+        Err(e) => Err(e),
+    };
+    text.map_err(|_| "Cannot download the signature of the update.".to_string())
 }
 
 const IDLE: u8 = 0;
@@ -246,7 +298,13 @@ async fn apply_update(control: &UpdateControl, tx: &Sender<String>) -> Result<()
         if info.download_url.is_empty() {
             return Err("No executable asset found in latest release".to_string());
         }
-        download(&info.download_url, info.asset_size, &new_exe, tx).await
+        if !info.update_available {
+            return Err("This version is already up to date.".to_string());
+        }
+        let signature = download_signature(&info.signature_url).await?;
+        download(&info.download_url, info.asset_size, &new_exe, tx).await?;
+        let exe = tokio::fs::read(&new_exe).await.map_err(|e| format!("Failed to read the update file: {}", e))?;
+        verify_release(&info.latest_version, &exe, &signature)
     };
     if !download_unless_cancelled(control, work, &new_exe).await? {
         return Ok(());
@@ -327,6 +385,24 @@ mod tests {
         let (result, _) = tokio::join!(download_unless_cancelled(&control, download(&url, 2000, &path, &tx), &path), cancel);
         assert_eq!(result, Ok(false));
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn only_the_signed_file_and_version_are_accepted() {
+        use base64::Engine;
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let public = encode(key.verifying_key().as_bytes());
+        let signature = sign_release(&key, "v9.1.0", b"exe");
+        let check = |version, exe: &[u8], signature: &str| check_signature(&public, version, exe, signature);
+        assert_eq!(check("9.1.0", b"exe", &format!("{}\n", signature)), Ok(()));
+        assert!(check("9.1.0", b"other", &signature).is_err());
+        assert!(check("9.2.0", b"exe", &signature).is_err());
+        assert!(check("9.1.0", b"exe", "").is_err());
+        let foreign = sign_release(&ed25519_dalek::SigningKey::from_bytes(&[8; 32]), "9.1.0", b"exe");
+        assert!(check("9.1.0", b"exe", &foreign).is_err());
+        // The built-in key is usable and refuses everything it did not sign.
+        assert!(verify_release("9.1.0", b"exe", &signature).unwrap_err().contains("no valid signature"));
     }
 
     #[test]

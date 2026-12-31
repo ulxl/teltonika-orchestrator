@@ -4,13 +4,12 @@
     {
       "name": "Default",
       "passwords": [
-        "qwerty123",
-        "qwerty123!"
+        "your-current-password",
+        "another-current-password"
       ]
     }
   ],
   "standard_passwords": [
-    "qwerty123",
-    "qwerty123!"
+    "your-new-password"
   ]
 }

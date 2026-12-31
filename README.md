@@ -60,6 +60,21 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 
 ---
 
+## What's New in v1.6.0
+
+- **Device identity check**: the app remembers the HTTPS certificate and SSH key of each device after the first login. If they change, no password is sent and you decide with "Trust New Identity".
+- **Signed updates**: from this version on, the app installs an update only if it carries a valid signature for exactly that version.
+- **No built-in password**: new installations start without default passwords. Existing settings are kept. Standardizing to the old public default asks for confirmation.
+- **Clearer failures**: network problems, wrong passwords and unsupported logins are reported separately, and a device that does not answer no longer uses up every password.
+- **Checked device list**: invalid addresses stop the start and are named, and repeated devices run once.
+- **Custom bundle ports**: set the ports and names of the bundle actions in Settings, for example 8443=Modem.
+- **Works offline**: fonts are part of the app, so nothing is loaded from the internet to show the window.
+- **Updated SSH and Excel libraries**: replaces versions with known vulnerabilities.
+
+The first login after this update stores the current identity of each device, so run it from a network you trust.
+
+---
+
 ## What's New in v1.5.0
 
 - **Correct RMS export**: the CSV uses the serial number and MAC read from each device and the password that actually worked. Whitelisted client MACs are never exported as devices.
@@ -153,15 +168,16 @@ The application includes an in-place updater powered by GitHub Releases:
 1. Open **Settings** (gear icon in the top header).
 2. Click **Check for Updates**.
 3. If a newer release is published on GitHub, release notes and an **Update Now** button will appear.
-4. Clicking update downloads the new binary, swaps executables atomically, and relaunches the updated application automatically.
+4. Clicking update downloads the new binary, checks its signature, swaps executables atomically, and relaunches the updated application automatically.
 
 ---
 
 ## Configuration & Credentials
 
 All configuration and custom templates are stored locally in the workspace directory (by default `%USERPROFILE%/Documents/teltonika-orchestrator/config/templates.json`):
-- **Default Authentication Candidates**: `qwerty123`, `qwerty123!`.
-- **Default Ports**: `443` (Router & AP HTTPS), `22` (SSH / SCP). Fully customizable in the Settings modal.
+- **Passwords**: none are built in. Add your own under **Password Template > Manage**.
+- **Default Ports**: `443` (Router & AP HTTPS), `22` (SSH / SCP), and `6443=AP, 8443=Modem, 9443=Backup` for bundles. All can be changed in Settings.
+- **Known devices**: certificate and SSH key fingerprints are stored in `config/known_devices.json`. A restore clears the entries of that device.
 - Passwords and device IP inputs are stored locally on your machine and never transmitted to external services.
 
 ---
@@ -170,22 +186,29 @@ All configuration and custom templates are stored locally in the workspace direc
 
 ```
 ├── .github/workflows/
-│   └── release.yml        # Automated Windows build & GitHub Release pipeline
+│   ├── ci.yml             # Tests, lint and vulnerability check on every push
+│   └── release.yml        # Tested, signed Windows build & GitHub Release
 ├── config/
 │   └── templates.example.json  # Sample config (the real templates.json is never committed)
+├── examples/
+│   └── sign_release.rs    # Creates the release key and signs releases
 ├── src/
 │   ├── config.rs          # Workspace and configuration lifecycle management
-│   ├── excel.rs           # Multi-sheet Excel report generator
+│   ├── excel.rs           # Excel file writer
+│   ├── identity.rs        # Known certificates and SSH keys of devices
 │   ├── job.rs             # Single-job control and temporary upload files
 │   ├── lib.rs             # Module definitions
 │   ├── main.rs            # Application entrypoint & Wry WebView2 window
 │   ├── server.rs          # Axum HTTP routes, SSE streaming & API handlers
 │   ├── ssh.rs             # SSH commands and uploads with exit status checks
-│   ├── teltonika.rs       # Teltonika RutOS UBUS/REST automation engine
-│   └── updater.rs         # GitHub Releases version checking & in-place update engine
+│   ├── targets.rs         # Address, port and duplicate checks of the device list
+│   ├── teltonika/         # Automation engine, one file per part of a job
+│   └── updater.rs         # Version check, signature check & in-place update
 ├── ui/
-│   ├── app.js             # Frontend reactive logic & streaming handlers
-│   └── index.html         # Single-page interface & design system
+│   ├── fonts/             # Embedded fonts (SIL Open Font License)
+│   ├── index.html         # Page structure
+│   ├── styles.css         # Design system
+│   └── *.js               # One script per area: jobs, results, settings, ...
 ├── Cargo.toml             # Rust package manifest & dependencies
 └── LICENSE                # MIT License
 ```
@@ -195,4 +218,4 @@ All configuration and custom templates are stored locally in the workspace direc
 ## Author & License
 
 - **Developer**: [Hilmy](https://github.com/ulxl)
-- **License**: Released under the [MIT License](LICENSE).
+- **License**: Released under the [MIT License](LICENSE). The embedded fonts Geist, Geist Mono, Inter and Plus Jakarta Sans use the SIL Open Font License, see `ui/fonts`.
