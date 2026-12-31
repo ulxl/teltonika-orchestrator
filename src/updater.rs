@@ -1,4 +1,9 @@
 use serde::Serialize;
+use std::future::Future;
+use std::path::Path;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
+use tokio::sync::broadcast::Sender;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckUpdateResult {
@@ -121,65 +126,128 @@ pub async fn check_for_updates() -> Result<CheckUpdateResult, String> {
     })
 }
 
-pub async fn apply_update(tx: tokio::sync::broadcast::Sender<String>) -> Result<(), String> {
-    let update_info = check_for_updates().await?;
-    if update_info.download_url.is_empty() {
-        return Err("No executable asset found in latest release".to_string());
+const IDLE: u8 = 0;
+const DOWNLOADING: u8 = 1;
+const CANCELLING: u8 = 2;
+const INSTALLING: u8 = 3;
+
+/// Tracks the one update that may run at a time.
+#[derive(Default)]
+pub struct UpdateControl(AtomicU8);
+
+impl UpdateControl {
+    fn advance(&self, from: u8, to: u8) -> bool {
+        self.0.compare_exchange(from, to, Ordering::SeqCst, Ordering::SeqCst).is_ok()
     }
 
+    pub fn begin(&self) -> bool {
+        self.advance(IDLE, DOWNLOADING)
+    }
+
+    /// Works only while downloading. Once files are being replaced it is too late.
+    pub fn cancel(&self) -> bool {
+        self.advance(DOWNLOADING, CANCELLING)
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.0.load(Ordering::SeqCst) != IDLE
+    }
+
+    async fn cancelled(&self) {
+        while self.0.load(Ordering::SeqCst) != CANCELLING {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+async fn download(url: &str, expected_size: u64, dest: &Path, tx: &Sender<String>) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt;
+    use tokio_stream::StreamExt;
+
+    // Limits silence, not the total time, so slow connections can still finish.
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
-
     let _ = tx.send("[UPDATE_PROGRESS] 0%".to_string());
-
     let res = client
-        .get(&update_info.download_url)
+        .get(url)
         .header("User-Agent", "teltonika-orchestrator-updater")
         .send()
         .await
-        .map_err(|e| format!("Failed to download update: {}", e))?;
-
+        .map_err(|_| "Cannot reach the download server. Check the internet connection.".to_string())?;
     if !res.status().is_success() {
         return Err(format!("Download failed with HTTP {}", res.status()));
     }
 
-    let total_size = res.content_length().unwrap_or(update_info.asset_size);
-    let current_exe = std::env::current_exe().map_err(|e| format!("Cannot find current exe: {}", e))?;
-    let new_exe = current_exe.with_extension("new");
-
-    use tokio::io::AsyncWriteExt;
-    use tokio_stream::StreamExt;
-
-    let mut file = tokio::fs::File::create(&new_exe)
-        .await
-        .map_err(|e| format!("Failed to create temporary file: {}", e))?;
-
-    let mut downloaded: u64 = 0;
+    let mut file = tokio::fs::File::create(dest).await.map_err(|e| format!("Failed to create temporary file: {}", e))?;
     let mut stream = res.bytes_stream();
-
+    let mut downloaded = 0u64;
     let mut last_percent = 0;
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("Error while downloading: {}", e))?;
-        file.write_all(&chunk)
-            .await
-            .map_err(|e| format!("Failed to write chunk: {}", e))?;
+        let chunk = chunk.map_err(|_| "The connection was lost while downloading.".to_string())?;
+        file.write_all(&chunk).await.map_err(|e| format!("Failed to write update file: {}", e))?;
         downloaded += chunk.len() as u64;
-        if total_size > 0 {
-            let percent = ((downloaded as f64 / total_size as f64) * 100.0) as u32;
-            if percent != last_percent {
-                last_percent = percent;
-                let _ = tx.send(format!("[UPDATE_PROGRESS] {}%", percent));
-            }
+        let percent = (downloaded * 100).checked_div(expected_size).unwrap_or(0).min(100);
+        if percent != last_percent {
+            last_percent = percent;
+            let _ = tx.send(format!("[UPDATE_PROGRESS] {}%", percent));
         }
     }
-    file.flush().await.map_err(|e| format!("Failed to flush file: {}", e))?;
-    drop(file);
+    file.flush().await.map_err(|e| format!("Failed to write update file: {}", e))?;
+    if downloaded != expected_size {
+        return Err(format!("Download incomplete: {} of {} bytes.", downloaded, expected_size));
+    }
+    Ok(())
+}
 
-    let _ = tx.send("[UPDATE_PROGRESS] 100%".to_string());
-    let _ = tx.send("[UPDATE_STATUS] Swapping application binaries...".to_string());
+/// Returns false when the user cancelled. A failed or cancelled download leaves no file behind.
+async fn download_unless_cancelled(control: &UpdateControl, work: impl Future<Output = Result<(), String>>, dest: &Path) -> Result<bool, String> {
+    let result = tokio::select! {
+        done = work => done.map(|_| control.advance(DOWNLOADING, INSTALLING)),
+        _ = control.cancelled() => Ok(false),
+    };
+    if !matches!(result, Ok(true)) {
+        // Windows may need a moment to release the file.
+        for _ in 0..20 {
+            if !dest.exists() || std::fs::remove_file(dest).is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    result
+}
 
+/// Runs an update started with `UpdateControl::begin`. Exits the app when it succeeds.
+pub async fn run_update(control: &UpdateControl, tx: Sender<String>) {
+    match apply_update(control, &tx).await {
+        Ok(()) => {
+            let _ = tx.send("[UPDATE_CANCELLED]".to_string());
+        }
+        Err(e) => {
+            let _ = tx.send(format!("[UPDATE_ERROR] {}", e));
+        }
+    }
+    control.0.store(IDLE, Ordering::SeqCst);
+}
+
+async fn apply_update(control: &UpdateControl, tx: &Sender<String>) -> Result<(), String> {
+    let current_exe = std::env::current_exe().map_err(|e| format!("Cannot find current exe: {}", e))?;
+    let new_exe = current_exe.with_extension("new");
+    let work = async {
+        let info = check_for_updates().await?;
+        if info.download_url.is_empty() {
+            return Err("No executable asset found in latest release".to_string());
+        }
+        download(&info.download_url, info.asset_size, &new_exe, tx).await
+    };
+    if !download_unless_cancelled(control, work, &new_exe).await? {
+        return Ok(());
+    }
+
+    let _ = tx.send("[UPDATE_STATUS] Installing...".to_string());
     let old_exe = current_exe.with_extension("old");
     if old_exe.exists() {
         let _ = std::fs::remove_file(&old_exe);
@@ -206,6 +274,55 @@ pub async fn apply_update(tx: tokio::sync::broadcast::Sender<String>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serves 1000 bytes, then keeps the connection open when `stall` is set.
+    async fn serve(stall: bool) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(move || async move {
+            let first = futures::stream::iter([Ok::<_, std::io::Error>(vec![7u8; 1000])]);
+            let rest = futures::stream::once(async move {
+                if stall {
+                    std::future::pending::<()>().await;
+                }
+                Ok(Vec::new())
+            });
+            axum::body::Body::from_stream(futures::StreamExt::chain(first, rest))
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
+    }
+
+    #[tokio::test]
+    async fn download_completes_fails_or_cancels_cleanly() {
+        let dest = |name: &str| std::env::temp_dir().join(format!("teltonika_update_{}_{}", name, std::process::id()));
+        let tx = tokio::sync::broadcast::channel(256).0;
+
+        let (path, control) = (dest("ok"), UpdateControl::default());
+        assert!(control.begin() && !control.begin());
+        let url = serve(false).await;
+        assert_eq!(download_unless_cancelled(&control, download(&url, 1000, &path, &tx), &path).await, Ok(true));
+        assert_eq!(std::fs::read(&path).unwrap().len(), 1000);
+        assert!(!control.cancel(), "too late to cancel while installing");
+        std::fs::remove_file(&path).unwrap();
+
+        let (path, control) = (dest("short"), UpdateControl::default());
+        control.begin();
+        assert!(download_unless_cancelled(&control, download(&url, 2000, &path, &tx), &path).await.unwrap_err().contains("incomplete"));
+        assert!(!path.exists());
+
+        let (path, control) = (dest("cancel"), UpdateControl::default());
+        control.begin();
+        let url = serve(true).await;
+        let mut rx = tx.subscribe();
+        let cancel = async {
+            while rx.recv().await.unwrap() != "[UPDATE_PROGRESS] 50%" {}
+            assert!(path.exists() && control.cancel());
+        };
+        let (result, _) = tokio::join!(download_unless_cancelled(&control, download(&url, 2000, &path, &tx), &path), cancel);
+        assert_eq!(result, Ok(false));
+        assert!(!path.exists());
+    }
 
     #[test]
     fn refused_checks_are_explained() {

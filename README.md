@@ -60,6 +60,13 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 
 ---
 
+## What's New in v1.4.3
+
+- **Visible, cancellable updates**: the download now shows its progress bar and can be cancelled. Slow connections no longer hit a five-minute limit.
+- **Safer updates**: an update cannot start while an operation is running, and incomplete downloads are never installed.
+
+---
+
 ## What's New in v1.4.2
 
 - **Clear update errors**: a failed update check now explains the cause, such as GitHub's hourly limit (with the time to try again) or a missing connection, instead of "HTTP 500".

@@ -29,6 +29,7 @@ pub struct AppState {
     pub results_store: Arc<Mutex<HashMap<String, DeviceRecord>>>,
     pub all_input_ips: Arc<Mutex<Vec<String>>>,
     pub session_token: Arc<str>,
+    pub update: Arc<crate::updater::UpdateControl>,
 }
 
 pub fn generate_session_token() -> String {
@@ -88,6 +89,7 @@ pub fn create_router(state: AppState, port: u16) -> Router {
         .route("/api/open-url", post(open_external_url))
         .route("/api/check-update", get(check_update_endpoint))
         .route("/api/apply-update", post(apply_update_endpoint))
+        .route("/api/cancel-update", post(cancel_update_endpoint))
         .route("/api/start", post(start_job))
         .route("/api/stop", post(stop_job))
         .route("/api/reboot", post(reboot_single_endpoint))
@@ -149,6 +151,10 @@ async fn start_job(
             .status(400)
             .body("An operation is already in progress".into())
             .unwrap());
+    }
+
+    if state.update.is_active() {
+        return Err(conflict("An app update is in progress. Wait for it or cancel it first."));
     }
 
     let mut mode = "verify".to_string();
@@ -489,14 +495,32 @@ async fn check_update_endpoint() -> Result<Json<crate::updater::CheckUpdateResul
     }
 }
 
+fn conflict(message: &str) -> Response {
+    Response::builder()
+        .status(409)
+        .header("content-type", "application/json")
+        .body(json!({ "status": "error", "message": message }).to_string().into())
+        .unwrap()
+}
+
 async fn apply_update_endpoint(State(state): State<AppState>) -> Result<Json<serde_json::Value>, Response> {
-    let tx = state.tx_stream.clone();
-    tokio::spawn(async move {
-        if let Err(e) = crate::updater::apply_update(tx.clone()).await {
-            let _ = tx.send(format!("[UPDATE_ERROR] {}", e));
-        }
-    });
+    // Updating restarts the app, which would cut off a running job (for example a firmware upload).
+    if state.is_running.load(Ordering::Relaxed) {
+        return Err(conflict("An operation is still running. Update after it finishes."));
+    }
+    if !state.update.begin() {
+        return Err(conflict("An update is already in progress."));
+    }
+    tokio::spawn(async move { crate::updater::run_update(&state.update, state.tx_stream.clone()).await });
     Ok(Json(json!({ "status": "started" })))
+}
+
+async fn cancel_update_endpoint(State(state): State<AppState>) -> Result<Json<serde_json::Value>, Response> {
+    if state.update.cancel() {
+        Ok(Json(json!({ "status": "cancelling" })))
+    } else {
+        Err(conflict("The update can no longer be cancelled."))
+    }
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -575,6 +599,7 @@ mod tests {
             results_store: Arc::new(Mutex::new(HashMap::new())),
             all_input_ips: Arc::new(Mutex::new(Vec::new())),
             session_token: Arc::from("secret"),
+            update: Default::default(),
         };
         let mut req = Request::builder().method(method).uri(uri);
         for (k, v) in headers {
@@ -605,6 +630,21 @@ mod tests {
         assert_eq!(status("POST", "/api/stop", &[HOST, TOKEN, ("origin", "https://evil.example")]).await, 403);
         assert_eq!(status("POST", "/api/stop", &[HOST, TOKEN, ("origin", "null")]).await, 403);
         assert_eq!(status("POST", "/api/stop", &[HOST, TOKEN, ("origin", "http://127.0.0.1:5000")]).await, 200);
+    }
+
+    #[tokio::test]
+    async fn update_waits_for_running_jobs() {
+        let state = AppState {
+            is_running: Arc::new(AtomicBool::new(true)),
+            tx_stream: broadcast::channel(4).0,
+            results_store: Default::default(),
+            all_input_ips: Default::default(),
+            session_token: Arc::from("secret"),
+            update: Default::default(),
+        };
+        assert_eq!(apply_update_endpoint(State(state.clone())).await.unwrap_err().status(), 409);
+        assert!(!state.update.is_active());
+        assert_eq!(cancel_update_endpoint(State(state)).await.unwrap_err().status(), 409);
     }
 
     #[test]

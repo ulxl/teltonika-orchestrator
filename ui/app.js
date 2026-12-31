@@ -128,6 +128,7 @@ const UI_ACTIONS = {
     browseFolderFor: (el, arg) => browseFolderFor(arg),
     checkForAppUpdate: () => checkForAppUpdate(false),
     installAppUpdate: () => installAppUpdate(),
+    cancelAppUpdate: () => cancelAppUpdate(),
     openExternalUrl: (el, arg, event) => openExternalUrl(event, arg),
     submitFirstRunSetup: () => submitFirstRunSetup(),
     closeRebootConfirmModal: () => closeRebootConfirmModal(),
@@ -1286,33 +1287,40 @@ async function checkForAppUpdate(silent = false) {
     }
 }
 
-async function installAppUpdate() {
-    const btn = document.getElementById('btnInstallUpdate');
-    if (btn) {
-        btn.disabled = true;
-        btn.innerText = 'Updating...';
-    }
-    const progContainer = document.getElementById('updateProgressContainer');
-    if (progContainer) progContainer.style.display = 'flex';
+function setUpdateRunning(running) {
+    document.getElementById('btnInstallUpdate').style.display = running ? 'none' : 'inline-block';
+    document.getElementById('btnCheckUpdate').disabled = running;
+    document.getElementById('updateProgressContainer').style.display = running ? 'flex' : 'none';
+    const cancelBtn = document.getElementById('btnCancelUpdate');
+    cancelBtn.style.display = running ? 'inline-block' : 'none';
+    cancelBtn.disabled = false;
+    cancelBtn.innerText = 'Cancel';
+    document.getElementById('updateProgressLabel').innerText = 'Downloading...';
+    document.getElementById('updateProgressPercent').innerText = '0%';
+    document.getElementById('updateProgressBar').style.width = '0%';
+}
 
+async function installAppUpdate() {
+    setUpdateRunning(true);
     try {
         await startLogStream();
         const res = await apiFetch('/api/apply-update', { method: 'POST' });
         if (!res.ok) {
             const err = await res.json().catch(() => ({}));
-            alert('Failed to start update: ' + (err.message || res.statusText));
-            if (btn) {
-                btn.disabled = false;
-                btn.innerText = 'Update Now';
-            }
+            throw new Error(err.message || `HTTP ${res.status}`);
         }
     } catch (e) {
-        alert('Failed to start update: ' + e.message);
-        if (btn) {
-            btn.disabled = false;
-            btn.innerText = 'Update Now';
-        }
+        setUpdateRunning(false);
+        alert('Update not started: ' + e.message);
     }
+}
+
+async function cancelAppUpdate() {
+    const cancelBtn = document.getElementById('btnCancelUpdate');
+    cancelBtn.disabled = true;
+    cancelBtn.innerText = 'Cancelling...';
+    // The stream reports the result. A refusal means the installation has already begun.
+    await apiFetch('/api/cancel-update', { method: 'POST' }).catch(() => {});
 }
 
 async function browseFolderFor(targetInputId) {
@@ -1688,6 +1696,7 @@ function startLogStream() {
             return;
         } else if (data.startsWith('[UPDATE_STATUS]')) {
             const msg = data.replace('[UPDATE_STATUS]', '').trim();
+            document.getElementById('btnCancelUpdate').style.display = 'none';
             const lbl = document.getElementById('updateProgressLabel');
             if (lbl) lbl.innerText = msg;
             return;
@@ -1700,7 +1709,11 @@ function startLogStream() {
             return;
         } else if (data.startsWith('[UPDATE_ERROR]')) {
             const err = data.replace('[UPDATE_ERROR]', '').trim();
+            setUpdateRunning(false);
             alert('Update error: ' + err);
+            return;
+        } else if (data.startsWith('[UPDATE_CANCELLED]')) {
+            setUpdateRunning(false);
             return;
         }
 

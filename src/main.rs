@@ -26,6 +26,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         results_store: Arc::new(Mutex::new(HashMap::new())),
         all_input_ips: Arc::new(Mutex::new(Vec::new())),
         session_token: Arc::from(server::generate_session_token()),
+        update: Default::default(),
     };
 
     let (port_tx, port_rx) = std::sync::mpsc::channel::<u16>();
