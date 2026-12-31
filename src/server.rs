@@ -31,6 +31,23 @@ pub struct AppState {
     pub all_input_ips: Arc<Mutex<Vec<String>>>,
     pub session_token: Arc<str>,
     pub update: Arc<crate::updater::UpdateControl>,
+    /// Id of the schedule that is running now.
+    pub running_schedule: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl AppState {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self {
+            job: Default::default(),
+            tx_stream: broadcast::channel(4096).0,
+            results_store: Default::default(),
+            all_input_ips: Default::default(),
+            session_token: Arc::from(generate_session_token()),
+            update: Default::default(),
+            running_schedule: Default::default(),
+        }
+    }
 }
 
 pub fn generate_session_token() -> String {
@@ -96,6 +113,9 @@ pub fn create_router(state: AppState, port: u16) -> Router {
         .route("/api/stop", post(stop_job))
         .route("/api/reboot", post(reboot_single_endpoint))
         .route("/api/trust-devices", post(trust_devices))
+        .route("/api/schedules", get(get_schedules).post(save_schedule))
+        .route("/api/schedules/delete", post(delete_schedule))
+        .route("/api/schedules/run", post(run_schedule))
         .route("/api/stream", get(stream_logs))
         .route("/api/open/{filename}", get(open_file))
         .route("/api/open-results-dir", post(open_results_dir))
@@ -121,7 +141,7 @@ async fn serve_index() -> Response {
 }
 
 /// Style sheet and scripts of the page.
-const ASSETS: [(&str, &str); 9] = [
+const ASSETS: [(&str, &str); 10] = [
     ("styles.css", include_str!("../ui/styles.css")),
     ("core.js", include_str!("../ui/core.js")),
     ("settings.js", include_str!("../ui/settings.js")),
@@ -131,6 +151,7 @@ const ASSETS: [(&str, &str); 9] = [
     ("jobs.js", include_str!("../ui/jobs.js")),
     ("results.js", include_str!("../ui/results.js")),
     ("logs.js", include_str!("../ui/logs.js")),
+    ("schedules.js", include_str!("../ui/schedules.js")),
 ];
 
 async fn serve_asset(Path(name): Path<String>) -> Response {
@@ -368,6 +389,32 @@ async fn trust_devices(Json(payload): Json<TrustPayload>) -> Result<Json<serde_j
     Ok(Json(json!({ "trusted": trusted })))
 }
 
+async fn get_schedules(State(state): State<AppState>) -> Result<Json<serde_json::Value>, Response> {
+    let schedules = crate::schedule::list().map_err(|e| error(500, &e))?;
+    let running = state.running_schedule.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    Ok(Json(json!({ "schedules": schedules, "running": running })))
+}
+
+async fn save_schedule(Json(payload): Json<crate::schedule::Schedule>) -> Result<Json<serde_json::Value>, Response> {
+    crate::schedule::save(payload).map_err(|e| error(400, &e))?;
+    Ok(Json(json!({ "status": "ok" })))
+}
+
+#[derive(serde::Deserialize)]
+struct ScheduleId {
+    id: String,
+}
+
+async fn delete_schedule(Json(payload): Json<ScheduleId>) -> Result<Json<serde_json::Value>, Response> {
+    crate::schedule::delete(&payload.id).map_err(|e| error(500, &e))?;
+    Ok(Json(json!({ "status": "ok" })))
+}
+
+async fn run_schedule(State(state): State<AppState>, Json(payload): Json<ScheduleId>) -> Result<Json<serde_json::Value>, Response> {
+    crate::schedule::run_now(&state, &payload.id).map_err(|e| conflict(&e))?;
+    Ok(Json(json!({ "status": "ok" })))
+}
+
 async fn stop_job(State(state): State<AppState>) -> Json<serde_json::Value> {
     let stopping = state.job.cancel();
     if stopping {
@@ -602,12 +649,8 @@ mod tests {
 
     async fn status(method: &str, uri: &str, headers: &[(&str, &str)]) -> u16 {
         let state = AppState {
-            job: Default::default(),
-            tx_stream: broadcast::channel(4).0,
-            results_store: Arc::new(Mutex::new(HashMap::new())),
-            all_input_ips: Arc::new(Mutex::new(Vec::new())),
             session_token: Arc::from("secret"),
-            update: Default::default(),
+            ..AppState::new()
         };
         let mut req = Request::builder().method(method).uri(uri);
         for (k, v) in headers {
@@ -632,6 +675,7 @@ mod tests {
         assert_eq!(status("GET", "/other.js", &[HOST]).await, 404);
         assert_eq!(status("GET", "/fonts/other.woff2", &[HOST]).await, 404);
         assert_eq!(status("POST", "/api/trust-devices", &[HOST]).await, 401);
+        assert_eq!(status("GET", "/api/schedules", &[HOST]).await, 401);
         assert_eq!(status("GET", "/api/templates", &[HOST]).await, 401);
         assert_eq!(status("GET", "/api/templates", &[HOST, ("x-session-token", "wrong")]).await, 401);
         assert_eq!(status("GET", "/api/templates?token=secret", &[HOST]).await, 401);
@@ -651,14 +695,7 @@ mod tests {
 
     #[tokio::test]
     async fn update_waits_for_running_jobs() {
-        let state = AppState {
-            job: Default::default(),
-            tx_stream: broadcast::channel(4).0,
-            results_store: Default::default(),
-            all_input_ips: Default::default(),
-            session_token: Arc::from("secret"),
-            update: Default::default(),
-        };
+        let state = AppState::new();
         let _job = state.job.try_start().unwrap();
         assert_eq!(apply_update_endpoint(State(state.clone())).await.unwrap_err().status(), 409);
         assert!(!state.update.is_active());

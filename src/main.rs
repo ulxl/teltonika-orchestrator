@@ -1,14 +1,12 @@
 #![windows_subsystem = "windows"]
 
 use rust_app::server::{self, AppState};
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tao::dpi::LogicalSize;
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, Mutex};
 use wry::WebViewBuilder;
 
 /// Sent when the user agrees to close the app during an operation.
@@ -22,16 +20,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
 
-    let (tx_stream, _) = broadcast::channel::<String>(4096);
-
-    let state = AppState {
-        job: Default::default(),
-        tx_stream,
-        results_store: Arc::new(Mutex::new(HashMap::new())),
-        all_input_ips: Arc::new(Mutex::new(Vec::new())),
-        session_token: Arc::from(server::generate_session_token()),
-        update: Default::default(),
-    };
+    let state = AppState::new();
+    rt.spawn(rust_app::schedule::run_scheduler(state.clone()));
 
     let (port_tx, port_rx) = std::sync::mpsc::channel::<u16>();
 

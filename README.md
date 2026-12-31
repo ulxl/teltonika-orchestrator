@@ -60,6 +60,16 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 
 ---
 
+## What's New in v1.7.0
+
+- **Schedules**: run backups and checks at fixed days and times from the new Schedules button. Each schedule keeps its own device list, last result and Excel report.
+- **Safe by design**: only actions that do not change devices can be scheduled. A schedule uses the current passwords of its template and waits while another operation is running.
+- **Missed times**: a time missed while the app was closed or the computer was asleep runs once when the app is open again. This can be turned off for each schedule.
+
+Schedules run only while the app is open and the computer is awake. They are stored in `config/schedules.json`.
+
+---
+
 ## What's New in v1.6.0
 
 - **Device identity check**: the app remembers the HTTPS certificate and SSH key of each device after the first login. If they change, no password is sent and you decide with "Trust New Identity".
@@ -199,6 +209,7 @@ All configuration and custom templates are stored locally in the workspace direc
 │   ├── job.rs             # Single-job control and temporary upload files
 │   ├── lib.rs             # Module definitions
 │   ├── main.rs            # Application entrypoint & Wry WebView2 window
+│   ├── schedule.rs        # Scheduled operations
 │   ├── server.rs          # Axum HTTP routes, SSE streaming & API handlers
 │   ├── ssh.rs             # SSH commands and uploads with exit status checks
 │   ├── targets.rs         # Address, port and duplicate checks of the device list

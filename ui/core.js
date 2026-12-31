@@ -49,6 +49,11 @@ const UI_ACTIONS = {
     pasteAndCleanIps: () => pasteAndCleanIps(),
     updateIpStats: () => updateIpStats(),
     openTemplateModal: () => openTemplateModal(),
+    openScheduleModal: () => openScheduleModal(),
+    closeScheduleModal: () => closeScheduleModal(),
+    onScheduleActionChange: () => onScheduleActionChange(),
+    cancelScheduleEdit: () => fillScheduleForm(),
+    saveSchedule: () => saveSchedule(),
     closeTemplateModal: () => closeTemplateModal(),
     cancelTemplateEdit: () => cancelTemplateEdit(),
     saveOrUpdateTemplate: () => saveOrUpdateTemplate(),
@@ -150,6 +155,8 @@ document.addEventListener('DOMContentLoaded', () => {
     switchCategory('general');
     initCopyListener();
     initTableResizing();
+    refreshSchedules();
+    setInterval(refreshSchedules, 5000);
     setTimeout(() => checkForAppUpdate(true), 2500);
 });
 

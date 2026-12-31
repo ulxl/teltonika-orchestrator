@@ -271,6 +271,13 @@ pub fn try_load_config() -> Result<AppConfig, String> {
     Ok(cfg)
 }
 
+/// Tests write reports here instead of into the user's Documents folder.
+#[cfg(test)]
+fn default_workspace_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("teltonika_test_workspace_{}", std::process::id()))
+}
+
+#[cfg(not(test))]
 fn default_workspace_dir() -> PathBuf {
     let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\teltonika-orchestrator".to_string());
     Path::new(&user_profile).join("Documents").join("teltonika-orchestrator")

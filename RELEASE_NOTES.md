@@ -1,13 +1,7 @@
-New in v1.6.0
+New in v1.7.0
 
-- Device identity check: the app remembers the HTTPS certificate and SSH key of each device after the first login. If they change, no password is sent and you decide with "Trust New Identity".
-- Signed updates: from this version on, the app installs an update only if it carries a valid signature for exactly that version.
-- No built-in password: new installations start without default passwords. Existing settings are kept. Standardizing to the old public default asks for confirmation.
-- Clearer failures: network problems, wrong passwords and unsupported logins are reported separately, and a device that does not answer no longer uses up every password.
-- Checked device list: invalid addresses stop the start and are named, and repeated devices run once.
-- Custom bundle ports: set the ports and names of the bundle actions in Settings, for example 8443=Modem.
-- Works offline: fonts are part of the app, so nothing is loaded from the internet to show the window.
-- Updated SSH and Excel libraries: replaces versions with known vulnerabilities.
+- Schedules: run backups and checks at fixed days and times from the new Schedules button. Each schedule keeps its own device list, last result and Excel report.
+- Safe by design: only actions that do not change devices can be scheduled. A schedule uses the current passwords of its template and waits while another operation is running.
+- Missed times: a time missed while the app was closed or the computer was asleep runs once when the app is open again. This can be turned off for each schedule.
 
-The first login after this update stores the current identity of each device.
-Try firmware upgrade and restore on one device before running them on a fleet.
+Schedules run only while the app is open and the computer is awake.

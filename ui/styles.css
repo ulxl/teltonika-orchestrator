@@ -1138,3 +1138,12 @@ button:focus, .btn:focus, .tab-btn:focus, .theme-toggle-btn:focus {
 .release-notes li { margin-bottom: 3px; }
 .release-notes strong { color: var(--text-primary); }
 .release-notes code { font-family: var(--font-mono); font-size: 11px; }
+
+.schedule-modal { max-width: 640px; width: 100%; max-height: 90vh; overflow-y: auto; }
+.schedule-hint, .schedule-info span:not(.template-item-name) { font-size: 12px; color: var(--text-secondary); }
+.schedule-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.schedule-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.schedule-form { border-top: 1px solid var(--border-color); padding-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.schedule-checks { display: flex; flex-wrap: wrap; gap: 12px; }
+.schedule-checks label { display: flex; align-items: center; gap: 5px; font-weight: 400; text-transform: none; cursor: pointer; }
+.schedule-checks input { width: auto; }
