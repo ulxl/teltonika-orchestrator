@@ -2,7 +2,7 @@
 
 use rust_app::server::{self, AppState};
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tao::dpi::LogicalSize;
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -11,8 +11,12 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, Mutex};
 use wry::WebViewBuilder;
 
+/// Sent when the user agrees to close the app during an operation.
+struct CloseConfirmed;
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     rust_app::updater::cleanup_old_executable();
+    rust_app::job::remove_old_job_files();
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -21,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (tx_stream, _) = broadcast::channel::<String>(4096);
 
     let state = AppState {
-        is_running: Arc::new(AtomicBool::new(false)),
+        job: Default::default(),
         tx_stream,
         results_store: Arc::new(Mutex::new(HashMap::new())),
         all_input_ips: Arc::new(Mutex::new(Vec::new())),
@@ -47,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port = port_rx.recv().expect("Failed to receive port");
     let server_url = format!("http://127.0.0.1:{}", port);
 
-    let event_loop = EventLoopBuilder::new().build();
+    let event_loop = EventLoopBuilder::<CloseConfirmed>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title(concat!("Teltonika Orchestrator v", env!("CARGO_PKG_VERSION")))
         .with_inner_size(LogicalSize::new(1380.0, 860.0))
@@ -67,15 +71,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_url(&server_url)
         .build(&window)?;
 
+    let proxy = event_loop.create_proxy();
+    let asking = Arc::new(AtomicBool::new(false));
+    let close_dialog = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("Operation still running")
+        .set_description(
+            "Closing now stops the current operation.\n\n\
+             A device that is being updated or restored can be left unfinished.\n\n\
+             Close anyway?",
+        )
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .set_parent(&window);
+
     event_loop.run(move |event, _, control_flow| {
         let _ = &_webview;
         *control_flow = ControlFlow::Wait;
-        if let tao::event::Event::WindowEvent {
-            event: tao::event::WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        match event {
+            tao::event::Event::WindowEvent { event: tao::event::WindowEvent::CloseRequested, .. } => {
+                if !state.job.is_busy() && !state.update.is_active() {
+                    *control_flow = ControlFlow::Exit;
+                } else if !asking.swap(true, Ordering::SeqCst) {
+                    // Asked on another thread, so the window keeps showing progress.
+                    let (dialog, proxy, asking) = (close_dialog.clone(), proxy.clone(), asking.clone());
+                    std::thread::spawn(move || {
+                        let answer = dialog.show();
+                        asking.store(false, Ordering::SeqCst);
+                        if answer == rfd::MessageDialogResult::Yes {
+                            let _ = proxy.send_event(CloseConfirmed);
+                        }
+                    });
+                }
+            }
+            tao::event::Event::UserEvent(CloseConfirmed) => *control_flow = ControlFlow::Exit,
+            _ => {}
         }
     });
 }

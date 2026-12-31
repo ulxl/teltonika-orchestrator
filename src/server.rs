@@ -13,18 +13,18 @@ use futures::stream::Stream;
 use serde_json::json;
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, Mutex};
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
-use crate::config::{load_config, save_config, AppConfig};
+use crate::config::{results_dir, save_config, try_load_config, AppConfig};
+use crate::job::{JobControl, JobFile};
 use crate::teltonika::{run_automation_sequence, DeviceRecord, JobParams};
 
 #[derive(Clone)]
 pub struct AppState {
-    pub is_running: Arc<AtomicBool>,
+    pub job: Arc<JobControl>,
     pub tx_stream: broadcast::Sender<String>,
     pub results_store: Arc<Mutex<HashMap<String, DeviceRecord>>>,
     pub all_input_ips: Arc<Mutex<Vec<String>>>,
@@ -128,30 +128,40 @@ async fn serve_js() -> Response {
         .unwrap()
 }
 
-async fn get_templates() -> Json<AppConfig> {
-    Json(load_config())
+fn error(status: u16, message: &str) -> Response {
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(json!({ "status": "error", "message": message }).to_string().into())
+        .unwrap()
+}
+
+async fn get_templates() -> Result<Json<AppConfig>, Response> {
+    try_load_config().map(Json).map_err(|e| error(500, &e))
 }
 
 async fn update_templates(Json(payload): Json<AppConfig>) -> Result<Json<serde_json::Value>, Response> {
-    match save_config(&payload) {
-        Ok(_) => Ok(Json(json!({ "status": "ok" }))),
-        Err(e) => Err(Response::builder()
-            .status(500)
-            .body(format!("Failed to save config: {}", e).into())
-            .unwrap()),
+    save_config(&payload).map_err(|e| error(500, &e))?;
+    Ok(Json(json!({ "status": "ok" })))
+}
+
+/// Keeps an uploaded file for one job. A failed upload stops the job instead of using an older file.
+async fn store_upload(field: axum::extract::multipart::Field<'_>, name: &str) -> Result<Option<JobFile>, Response> {
+    let bytes = field.bytes().await.map_err(|e| error(400, &format!("Upload failed: {}", e.body_text())))?;
+    if bytes.is_empty() {
+        return Ok(None);
     }
+    JobFile::create(name, &bytes).map(Some).map_err(|e| error(500, &format!("Cannot store the uploaded file: {}", e)))
 }
 
 async fn start_job(
     State(state): State<AppState>,
     mut multipart: Multipart,
 ) -> Result<Json<serde_json::Value>, Response> {
-    if state.is_running.load(Ordering::Relaxed) {
-        return Err(Response::builder()
-            .status(400)
-            .body("An operation is already in progress".into())
-            .unwrap());
-    }
+    // Reserved before the upload is read. Every early return below frees it again.
+    let Some(job) = state.job.try_start() else {
+        return Err(conflict("The previous operation is still running or stopping. Wait until it has finished."));
+    };
 
     if state.update.is_active() {
         return Err(conflict("An app update is in progress. Wait for it or cancel it first."));
@@ -167,11 +177,11 @@ async fn start_job(
     let mut workers = 5usize;
     let mut is_retry = false;
     let mut enable_mac_filter = false;
-    let mut firmware_path_opt: Option<String> = None;
-    let mut backup_path_opt: Option<String> = None;
+    let mut firmware_file: Option<JobFile> = None;
+    let mut backup_file: Option<JobFile> = None;
     let mut standard_password_override: Option<String> = None;
 
-    while let Ok(Some(field)) = multipart.next_field().await {
+    while let Some(field) = multipart.next_field().await.map_err(|e| error(400, &format!("Upload failed: {}", e.body_text())))? {
         let name = field.name().unwrap_or("").to_string();
         if name == "mode" {
             mode = field.text().await.unwrap_or_default();
@@ -196,23 +206,9 @@ async fn start_job(
         } else if name == "enable_mac_filter" {
             enable_mac_filter = field.text().await.unwrap_or_default() == "true";
         } else if name == "firmware_file" {
-            let bytes = field.bytes().await.unwrap_or_default();
-            if !bytes.is_empty() {
-                let _ = std::fs::create_dir_all("results");
-                let save_path = "results/firmware_upload.bin".to_string();
-                if std::fs::write(&save_path, &bytes).is_ok() {
-                    firmware_path_opt = Some(save_path);
-                }
-            }
+            firmware_file = store_upload(field, "firmware.bin").await?;
         } else if name == "backup_file" {
-            let bytes = field.bytes().await.unwrap_or_default();
-            if !bytes.is_empty() {
-                let _ = std::fs::create_dir_all("results");
-                let save_path = "results/backup_upload.tar.gz".to_string();
-                if std::fs::write(&save_path, &bytes).is_ok() {
-                    backup_path_opt = Some(save_path);
-                }
-            }
+            backup_file = store_upload(field, "backup.tar.gz").await?;
         } else if name == "standard_password" {
             let p = field.text().await.unwrap_or_default().trim().to_string();
             if !p.is_empty() {
@@ -228,13 +224,11 @@ async fn start_job(
         if port.trim().is_empty() || port == "443" || port == "8443" {
             port = "22".to_string();
         }
-        if firmware_path_opt.is_none() && std::path::Path::new("results/firmware_upload.bin").exists() {
-            firmware_path_opt = Some("results/firmware_upload.bin".to_string());
+        if firmware_file.is_none() {
+            return Err(error(400, "Select a firmware file first."));
         }
-    } else if mode == "restore_config" {
-        if backup_path_opt.is_none() && std::path::Path::new("results/backup_upload.tar.gz").exists() {
-            backup_path_opt = Some("results/backup_upload.tar.gz".to_string());
-        }
+    } else if mode == "restore_config" && backup_file.is_none() {
+        return Err(error(400, "Select a backup file first."));
     }
 
     let ips: Vec<String> = ips_raw
@@ -270,7 +264,7 @@ async fn start_job(
         .filter(|p| !p.is_empty())
         .collect();
 
-    let cfg = load_config();
+    let cfg = try_load_config().map_err(|e| error(500, &e))?;
     let mut standard_passwords = cfg.standard_passwords.clone();
     if let Some(target_pwds_raw) = standard_password_override {
         let parsed: Vec<String> = target_pwds_raw
@@ -313,32 +307,33 @@ async fn start_job(
         port,
         ssh_port: if cfg.default_ssh_port == 0 { 22 } else { cfg.default_ssh_port },
         workers,
-        firmware_path: firmware_path_opt,
-        backup_file_path: backup_path_opt,
+        firmware_path: firmware_file.as_ref().map(|f| f.path().to_string_lossy().to_string()),
+        backup_file_path: backup_file.as_ref().map(|f| f.path().to_string_lossy().to_string()),
     });
 
-    state.is_running.store(true, Ordering::Relaxed);
-
-    let is_running_cloned = state.is_running.clone();
-    let results_store_cloned = state.results_store.clone();
-    let tx_cloned = state.tx_stream.clone();
-
     tokio::spawn(async move {
-        if let Err(e) = run_automation_sequence(job_params, is_running_cloned.clone(), results_store_cloned, tx_cloned.clone()).await {
-            let _ = tx_cloned.send(format!("[ERROR] Sequence failed: {}", e));
-            let _ = tx_cloned.send("DONE:".to_string());
-        }
-        is_running_cloned.store(false, Ordering::Relaxed);
+        let tx = state.tx_stream.clone();
+        let result = run_automation_sequence(job_params, job.keep_running.clone(), state.results_store.clone(), tx.clone()).await;
+        // Free the job first: the page may start the next one as soon as it reads DONE.
+        drop((firmware_file, backup_file));
+        drop(job);
+        let done = result.unwrap_or_else(|e| {
+            let _ = tx.send(format!("[ERROR] Sequence failed: {}", e));
+            String::new()
+        });
+        let _ = tx.send(format!("DONE:{}", done));
     });
 
     Ok(Json(json!({ "message": "Sequence started" })))
 }
 
 async fn stop_job(State(state): State<AppState>) -> Json<serde_json::Value> {
-    state.is_running.store(false, Ordering::Relaxed);
-    let _ = state.tx_stream.send("CANCEL_REQUESTED".to_string());
-    let _ = state.tx_stream.send("LIVE:Sequence cancelled by user.".to_string());
-    Json(json!({ "message": "Stopped" }))
+    let stopping = state.job.cancel();
+    if stopping {
+        let _ = state.tx_stream.send("CANCEL_REQUESTED".to_string());
+        let _ = state.tx_stream.send("LIVE:Cancel requested by user.".to_string());
+    }
+    Json(json!({ "stopping": stopping }))
 }
 
 async fn stream_logs(
@@ -357,9 +352,7 @@ async fn open_file(Path(filename): Path<String>) -> Result<Json<serde_json::Valu
     if !filename.ends_with(".xlsx") || filename.contains('/') || filename.contains('\\') {
         return Err(Response::builder().status(400).body("Invalid filename".into()).unwrap());
     }
-    let cfg = load_config();
-    let dir = if cfg.results_dir.trim().is_empty() { "results".to_string() } else { cfg.results_dir };
-    let filepath = std::path::Path::new(&dir).join(&filename);
+    let filepath = results_dir().join(&filename);
     if !filepath.exists() {
         return Err(Response::builder().status(404).body("File not found".into()).unwrap());
     }
@@ -370,15 +363,8 @@ async fn open_file(Path(filename): Path<String>) -> Result<Json<serde_json::Valu
 }
 
 async fn open_results_dir() -> Result<Json<serde_json::Value>, Response> {
-    let cfg = load_config();
-    let dir = if !cfg.results_dir.trim().is_empty() {
-        cfg.results_dir
-    } else if !cfg.workspace_dir.trim().is_empty() {
-        std::path::Path::new(&cfg.workspace_dir).join("results").to_string_lossy().to_string()
-    } else {
-        "results".to_string()
-    };
-    let path = std::path::Path::new(&dir);
+    let path = results_dir();
+    let path = path.as_path();
     if !path.exists() {
         let _ = std::fs::create_dir_all(path);
     }
@@ -389,15 +375,8 @@ async fn open_results_dir() -> Result<Json<serde_json::Value>, Response> {
 }
 
 async fn open_workspace_dir() -> Result<Json<serde_json::Value>, Response> {
-    let cfg = load_config();
-    let dir = if !cfg.workspace_dir.trim().is_empty() {
-        cfg.workspace_dir
-    } else if let Some(ws) = crate::config::get_workspace_dir() {
-        ws.to_string_lossy().to_string()
-    } else {
-        ".".to_string()
-    };
-    let path = std::path::Path::new(&dir);
+    let results = results_dir();
+    let path = results.parent().unwrap_or(&results);
     if !path.exists() {
         let _ = std::fs::create_dir_all(path);
     }
@@ -418,15 +397,8 @@ async fn complete_setup(Json(payload): Json<SetupPayload>) -> Result<Json<serde_
         return Err(Response::builder().status(400).body("Workspace directory cannot be empty".into()).unwrap());
     }
 
-    let mut cfg = load_config();
-    cfg.is_first_run = false;
-    cfg.workspace_dir = ws_dir.clone();
-    cfg.results_dir = std::path::Path::new(&ws_dir).join("results").to_string_lossy().to_string();
-
-    match save_config(&cfg) {
-        Ok(_) => Ok(Json(json!({ "status": "ok" }))),
-        Err(e) => Err(Response::builder().status(500).body(format!("Failed to save setup: {}", e).into()).unwrap()),
-    }
+    crate::config::setup_workspace(&ws_dir).map_err(|e| error(500, &e))?;
+    Ok(Json(json!({ "status": "ok" })))
 }
 
 async fn browse_folder() -> Json<serde_json::Value> {
@@ -443,13 +415,8 @@ async fn browse_folder() -> Json<serde_json::Value> {
 }
 
 async fn open_templates_dir() -> Result<Json<serde_json::Value>, Response> {
-    let cfg = load_config();
-    let dir = if !cfg.workspace_dir.trim().is_empty() {
-        std::path::Path::new(&cfg.workspace_dir).join("config").to_string_lossy().to_string()
-    } else {
-        "config".to_string()
-    };
-    let path = std::path::Path::new(&dir);
+    let path = results_dir().with_file_name("config");
+    let path = path.as_path();
     if !path.exists() {
         let _ = std::fs::create_dir_all(path);
     }
@@ -496,20 +463,18 @@ async fn check_update_endpoint() -> Result<Json<crate::updater::CheckUpdateResul
 }
 
 fn conflict(message: &str) -> Response {
-    Response::builder()
-        .status(409)
-        .header("content-type", "application/json")
-        .body(json!({ "status": "error", "message": message }).to_string().into())
-        .unwrap()
+    error(409, message)
 }
 
 async fn apply_update_endpoint(State(state): State<AppState>) -> Result<Json<serde_json::Value>, Response> {
     // Updating restarts the app, which would cut off a running job (for example a firmware upload).
-    if state.is_running.load(Ordering::Relaxed) {
-        return Err(conflict("An operation is still running. Update after it finishes."));
-    }
+    // Each side reserves itself before checking the other, so both can never run together.
     if !state.update.begin() {
         return Err(conflict("An update is already in progress."));
+    }
+    if state.job.is_busy() {
+        state.update.release();
+        return Err(conflict("An operation is still running. Update after it finishes."));
     }
     tokio::spawn(async move { crate::updater::run_update(&state.update, state.tx_stream.clone()).await });
     Ok(Json(json!({ "status": "started" })))
@@ -547,7 +512,7 @@ async fn reboot_single_endpoint(
     let username = payload.username.unwrap_or_else(|| "admin".to_string());
     let port = payload.port.unwrap_or_else(|| "443".to_string());
 
-    let cfg = load_config();
+    let cfg = try_load_config().map_err(|e| error(500, &e))?;
     let mut candidate_passwords = Vec::new();
 
     if let Some(pwds) = payload.passwords {
@@ -594,7 +559,7 @@ mod tests {
 
     async fn status(method: &str, uri: &str, headers: &[(&str, &str)]) -> u16 {
         let state = AppState {
-            is_running: Arc::new(AtomicBool::new(false)),
+            job: Default::default(),
             tx_stream: broadcast::channel(4).0,
             results_store: Arc::new(Mutex::new(HashMap::new())),
             all_input_ips: Arc::new(Mutex::new(Vec::new())),
@@ -635,13 +600,14 @@ mod tests {
     #[tokio::test]
     async fn update_waits_for_running_jobs() {
         let state = AppState {
-            is_running: Arc::new(AtomicBool::new(true)),
+            job: Default::default(),
             tx_stream: broadcast::channel(4).0,
             results_store: Default::default(),
             all_input_ips: Default::default(),
             session_token: Arc::from("secret"),
             update: Default::default(),
         };
+        let _job = state.job.try_start().unwrap();
         assert_eq!(apply_update_endpoint(State(state.clone())).await.unwrap_err().status(), 409);
         assert!(!state.update.is_active());
         assert_eq!(cancel_update_endpoint(State(state)).await.unwrap_err().status(), 409);

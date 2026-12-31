@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PasswordTemplate {
@@ -36,6 +37,9 @@ pub struct AppConfig {
     pub default_ap_port: u16,
     #[serde(default = "default_port_22")]
     pub default_ssh_port: u16,
+    /// Message about a repaired settings file. Shown once, never saved.
+    #[serde(default)]
+    pub notice: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,10 +104,18 @@ impl Default for AppConfig {
             default_router_port: 443,
             default_ap_port: 443,
             default_ssh_port: 22,
+            notice: String::new(),
         }
     }
 }
 
+/// Tests use their own folder, so they never touch the settings of the installed app.
+#[cfg(test)]
+pub fn get_appdata_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("teltonika_test_appdata_{}", std::process::id()))
+}
+
+#[cfg(not(test))]
 pub fn get_appdata_dir() -> PathBuf {
     if let Ok(appdata) = std::env::var("APPDATA") {
         PathBuf::from(appdata).join("TeltonikaOrchestrator")
@@ -129,99 +141,262 @@ pub fn get_workspace_dir() -> Option<PathBuf> {
     None
 }
 
-pub fn load_config() -> AppConfig {
-    if let Some(ws) = get_workspace_dir() {
-        let t_path = ws.join("config").join("templates.json");
-        if let Ok(content) = fs::read_to_string(&t_path) {
-            if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&content) {
-                cfg.is_first_run = false;
-                cfg.workspace_dir = ws.to_string_lossy().to_string();
-                cfg.results_dir = ws.join("results").to_string_lossy().to_string();
-                return cfg;
-            }
-        }
-    }
+/// Config files are read, repaired and replaced by one thread at a time.
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
-    let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\teltonika-orchestrator".to_string());
-    let suggested_ws = Path::new(&user_profile).join("Documents").join("teltonika-orchestrator").to_string_lossy().to_string();
-
-    let mut default_cfg = AppConfig::default();
-    if let Ok(local_content) = fs::read_to_string("config/templates.json") {
-        if let Ok(local_cfg) = serde_json::from_str::<AppConfig>(&local_content) {
-            default_cfg.templates = local_cfg.templates;
-            default_cfg.active_template = local_cfg.active_template;
-        }
-    }
-
-    default_cfg.is_first_run = true;
-    default_cfg.workspace_dir = suggested_ws.clone();
-    default_cfg.results_dir = Path::new(&suggested_ws).join("results").to_string_lossy().to_string();
-    default_cfg.suggested_workspace_dir = suggested_ws;
-    default_cfg
+fn lock_config() -> std::sync::MutexGuard<'static, ()> {
+    CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub fn save_config(cfg: &AppConfig) -> Result<(), std::io::Error> {
-    let ws = if !cfg.workspace_dir.trim().is_empty() {
-        PathBuf::from(&cfg.workspace_dir)
-    } else if let Some(dir) = get_workspace_dir() {
-        dir
-    } else {
-        let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\teltonika-orchestrator".to_string());
-        Path::new(&user_profile).join("Documents").join("teltonika-orchestrator")
+fn config_path(ws: &Path) -> PathBuf {
+    ws.join("config").join("templates.json")
+}
+
+fn backup_path(ws: &Path) -> PathBuf {
+    ws.join("config").join("templates.backup.json")
+}
+
+enum ConfigFile {
+    Valid(Box<AppConfig>),
+    Damaged,
+    Missing,
+}
+
+/// `Err` means the file exists but cannot be read right now, so it must not be replaced.
+fn read_config_file(path: &Path) -> Result<ConfigFile, String> {
+    match fs::read(path) {
+        // Windows editors may add a byte order mark, which is not valid JSON.
+        Ok(bytes) => Ok(match serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)) {
+            Ok(cfg) => ConfigFile::Valid(cfg),
+            Err(_) => ConfigFile::Damaged,
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ConfigFile::Missing),
+        Err(e) => Err(format!("Cannot read the settings file {}: {}", path.display(), e)),
+    }
+}
+
+/// Copies a file aside under a new name, so nothing is ever lost by replacing it.
+fn keep_copy(path: &Path, reason: &str) -> std::io::Result<PathBuf> {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+    let copy = path.with_file_name(format!("templates.{}-{}.json", reason, stamp));
+    fs::copy(path, &copy)?;
+    Ok(copy)
+}
+
+/// Writes to a second file first. A crash leaves either the old or the new content.
+fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(content)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, path)
+}
+
+/// Reads the config of a workspace. A damaged file is kept aside and replaced by the last good backup.
+fn read_or_repair(ws: &Path) -> Result<(Option<AppConfig>, String), String> {
+    let path = config_path(ws);
+    let problem = match read_config_file(&path)? {
+        ConfigFile::Valid(cfg) => return Ok((Some(*cfg), String::new())),
+        ConfigFile::Damaged => {
+            let copy = keep_copy(&path, "damaged")
+                .and_then(|copy| fs::remove_file(&path).map(|_| copy))
+                .map_err(|e| format!("The settings file is damaged and could not be moved aside: {}", e))?;
+            format!("The settings file was damaged. A copy was kept as {}.", copy.display())
+        }
+        ConfigFile::Missing => String::new(),
     };
+    if let ConfigFile::Valid(cfg) = read_config_file(&backup_path(ws))? {
+        let content = fs::read(backup_path(ws)).map_err(|e| e.to_string())?;
+        write_atomic(&path, &content).map_err(|e| format!("Cannot restore the settings backup: {}", e))?;
+        let problem = if problem.is_empty() { "The settings file was missing." } else { &problem };
+        return Ok((Some(*cfg), format!("{} Your last backup was restored. Please check your templates.", problem)));
+    }
+    if !problem.is_empty() {
+        return Ok((None, format!("{} No backup was found, so default settings are shown.", problem)));
+    }
+    Ok((None, String::new()))
+}
 
-    let config_dir = ws.join("config");
-    let results_dir = ws.join("results");
-    fs::create_dir_all(&config_dir)?;
-    fs::create_dir_all(&results_dir)?;
+pub fn try_load_config() -> Result<AppConfig, String> {
+    let _guard = lock_config();
+    let workspace = get_workspace_dir();
+    let mut notice = String::new();
+    if let Some(ws) = &workspace {
+        let (found, message) = read_or_repair(ws)?;
+        notice = message;
+        if let Some(mut cfg) = found {
+            cfg.is_first_run = false;
+            cfg.workspace_dir = ws.to_string_lossy().to_string();
+            cfg.results_dir = ws.join("results").to_string_lossy().to_string();
+            cfg.notice = notice;
+            return Ok(cfg);
+        }
+    }
 
-    let target_file = config_dir.join("templates.json");
+    let suggested = workspace.unwrap_or_else(default_workspace_dir);
+    let mut cfg = AppConfig::default();
+    if let Ok(ConfigFile::Valid(local)) = read_config_file(Path::new("config/templates.json")) {
+        cfg.templates = local.templates;
+        cfg.active_template = local.active_template;
+    }
+    cfg.is_first_run = true;
+    cfg.workspace_dir = suggested.to_string_lossy().to_string();
+    cfg.results_dir = suggested.join("results").to_string_lossy().to_string();
+    cfg.suggested_workspace_dir = cfg.workspace_dir.clone();
+    cfg.notice = notice;
+    Ok(cfg)
+}
+
+fn default_workspace_dir() -> PathBuf {
+    let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\teltonika-orchestrator".to_string());
+    Path::new(&user_profile).join("Documents").join("teltonika-orchestrator")
+}
+
+/// Folder for reports and backups. Available even when the settings file cannot be read.
+pub fn results_dir() -> PathBuf {
+    get_workspace_dir().unwrap_or_else(default_workspace_dir).join("results")
+}
+
+fn write_pointer(ws: &Path) -> std::io::Result<()> {
+    let appdata = get_appdata_dir();
+    fs::create_dir_all(&appdata)?;
+    let pointer = WorkspacePointer { workspace_dir: ws.to_string_lossy().to_string() };
+    write_atomic(&appdata.join("workspace.json"), &serde_json::to_vec_pretty(&pointer)?)
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    let _guard = lock_config();
+    let current = get_workspace_dir();
+    let ws = if cfg.workspace_dir.trim().is_empty() {
+        current.clone().unwrap_or_else(default_workspace_dir)
+    } else {
+        PathBuf::from(cfg.workspace_dir.trim())
+    };
+    write_config(&ws, cfg, current.as_deref() == Some(&*ws)).map_err(|e| format!("Cannot save settings: {}", e))?;
+    write_pointer(&ws).map_err(|e| format!("Cannot save the workspace location: {}", e))
+}
+
+fn write_config(ws: &Path, cfg: &AppConfig, same_workspace: bool) -> std::io::Result<()> {
+    let path = config_path(ws);
+    fs::create_dir_all(ws.join("config"))?;
+    fs::create_dir_all(ws.join("results"))?;
+
     let mut to_save = cfg.clone();
     to_save.workspace_dir = ws.to_string_lossy().to_string();
-    to_save.results_dir = results_dir.to_string_lossy().to_string();
+    to_save.results_dir = ws.join("results").to_string_lossy().to_string();
+    to_save.notice = String::new();
+    let content = serde_json::to_vec_pretty(&to_save)?;
 
-    let json = serde_json::to_string_pretty(&to_save).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    fs::write(&target_file, json)?;
-
-    let appdata = get_appdata_dir();
-    let _ = fs::create_dir_all(&appdata);
-    let ptr = WorkspacePointer {
-        workspace_dir: ws.to_string_lossy().to_string(),
-    };
-    if let Ok(ptr_json) = serde_json::to_string_pretty(&ptr) {
-        let _ = fs::write(appdata.join("workspace.json"), ptr_json);
+    match read_config_file(&path).map_err(std::io::Error::other)? {
+        ConfigFile::Valid(_) => {
+            let old = fs::read(&path)?;
+            if old == content {
+                return Ok(());
+            }
+            if !same_workspace {
+                keep_copy(&path, "replaced")?;
+            }
+            write_atomic(&backup_path(ws), &old)?;
+        }
+        ConfigFile::Damaged => {
+            keep_copy(&path, "damaged")?;
+        }
+        ConfigFile::Missing => {}
     }
-    Ok(())
+    write_atomic(&path, &content)
+}
+
+/// First-run setup. Settings that already exist in the chosen folder are used, never overwritten.
+pub fn setup_workspace(dir: &str) -> Result<(), String> {
+    let ws = PathBuf::from(dir);
+    let existing = {
+        let _guard = lock_config();
+        read_or_repair(&ws)?.0
+    };
+    if existing.is_some() {
+        fs::create_dir_all(ws.join("results")).map_err(|e| format!("Cannot create the results folder: {}", e))?;
+        return write_pointer(&ws).map_err(|e| format!("Cannot save the workspace location: {}", e));
+    }
+    let mut cfg = try_load_config()?;
+    cfg.is_first_run = false;
+    cfg.suggested_workspace_dir = String::new();
+    cfg.workspace_dir = dir.to_string();
+    save_config(&cfg)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn with_template(name: &str) -> AppConfig {
+        AppConfig { templates: vec![PasswordTemplate { name: name.into(), passwords: vec!["p".into()] }], ..Default::default() }
+    }
+
+    fn copies(ws: &Path, reason: &str) -> usize {
+        let prefix = format!("templates.{}-", reason);
+        fs::read_dir(ws.join("config")).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with(&prefix)).count()
+    }
+
+    /// One test, because all steps share the workspace pointer.
     #[test]
-    fn test_workspace_lifecycle() {
-        let appdata_file = get_appdata_dir().join("workspace.json");
-        let _ = std::fs::remove_file(&appdata_file);
+    fn workspace_lifecycle_never_loses_settings() {
+        let root = get_appdata_dir();
+        assert!(root.starts_with(std::env::temp_dir()), "tests must not touch real settings");
+        let _ = fs::remove_dir_all(&root);
+        let (a, b) = (root.join("a"), root.join("b"));
+        let dir = |p: &Path| p.to_string_lossy().to_string();
 
-        let initial_cfg = load_config();
-        assert!(initial_cfg.templates.len() >= 1);
-        assert!(!initial_cfg.suggested_workspace_dir.is_empty());
+        let first = try_load_config().unwrap();
+        assert!(first.is_first_run && !first.suggested_workspace_dir.is_empty());
+        setup_workspace(&dir(&a)).unwrap();
+        assert!(!try_load_config().unwrap().is_first_run);
 
-        let temp_dir = std::env::temp_dir().join("teltonika_test_ws_lifecycle");
-        let mut cfg = AppConfig::default();
-        cfg.workspace_dir = temp_dir.to_string_lossy().to_string();
-        cfg.results_dir = temp_dir.join("results").to_string_lossy().to_string();
-        let res = save_config(&cfg);
-        assert!(res.is_ok());
-        assert!(temp_dir.join("config").join("templates.json").exists());
-        assert!(temp_dir.join("results").exists());
+        for name in ["one", "two"] {
+            save_config(&AppConfig { workspace_dir: dir(&a), ..with_template(name) }).unwrap();
+        }
+        assert_eq!(try_load_config().unwrap().templates[0].name, "two");
 
-        let loaded = load_config();
-        assert!(!loaded.is_first_run);
-        assert_eq!(loaded.workspace_dir, temp_dir.to_string_lossy().to_string());
+        // A damaged file is kept, and the previous version comes back once with a notice.
+        fs::write(config_path(&a), b"{ \"templates\": [").unwrap();
+        let repaired = try_load_config().unwrap();
+        assert_eq!(repaired.templates[0].name, "one");
+        assert!(repaired.notice.contains("backup was restored") && !repaired.is_first_run);
+        assert_eq!(copies(&a, "damaged"), 1);
+        assert_eq!(try_load_config().unwrap().notice, "");
 
-        let _ = std::fs::remove_dir_all(&temp_dir);
-        let _ = std::fs::remove_file(&appdata_file);
+        // Without a backup the damaged file still survives the new setup.
+        fs::write(config_path(&a), b"broken").unwrap();
+        fs::remove_file(backup_path(&a)).unwrap();
+        let lost = try_load_config().unwrap();
+        assert!(lost.is_first_run && lost.notice.contains("damaged") && lost.workspace_dir == dir(&a));
+        save_config(&AppConfig { workspace_dir: dir(&a), ..with_template("new") }).unwrap();
+        assert!(copies(&a, "damaged") >= 2);
+
+        // A byte order mark is not damage.
+        let mut bom = b"\xEF\xBB\xBF".to_vec();
+        bom.extend(fs::read(config_path(&a)).unwrap());
+        fs::write(config_path(&a), bom).unwrap();
+        assert_eq!(try_load_config().unwrap().templates[0].name, "new");
+
+        // Moving into a folder with other settings keeps a copy of them.
+        fs::create_dir_all(b.join("config")).unwrap();
+        fs::write(config_path(&b), serde_json::to_vec(&with_template("other")).unwrap()).unwrap();
+        save_config(&AppConfig { workspace_dir: dir(&b), ..with_template("moved") }).unwrap();
+        assert_eq!(copies(&b, "replaced"), 1);
+
+        // Setup in a folder that already has settings uses them.
+        fs::remove_file(root.join("workspace.json")).unwrap();
+        setup_workspace(&dir(&a)).unwrap();
+        assert_eq!(try_load_config().unwrap().templates[0].name, "new");
+
+        // An unreadable file is an error, not a first run.
+        fs::remove_file(config_path(&a)).unwrap();
+        fs::create_dir(config_path(&a)).unwrap();
+        assert!(try_load_config().is_err());
+        assert!(save_config(&AppConfig { workspace_dir: dir(&a), ..with_template("x") }).is_err());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

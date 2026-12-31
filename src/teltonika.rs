@@ -36,6 +36,32 @@ pub struct DeviceRecord {
     pub details: Vec<String>,
 }
 
+/// What a login proved about a device. The RMS export uses only this.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct DeviceInfo {
+    pub serial: Option<String>,
+    pub mac: Option<String>,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DeviceResult {
+    #[serde(flatten)]
+    pub record: DeviceRecord,
+    pub device: Option<DeviceInfo>,
+}
+
+/// Read-only actions can be dropped at any moment. Others must finish their current device.
+fn can_abort_immediately(mode: &str) -> bool {
+    matches!(mode, "verify" | "extract_data" | "extract_data_ap" | "check_wifi" | "bundle_check" | "fetch_mac")
+}
+
+async fn wait_for_cancel(is_running: &AtomicBool) {
+    while is_running.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 fn is_valid_gzip(bytes: &[u8]) -> bool {
     bytes.len() >= 18 && bytes.starts_with(&[0x1f, 0x8b])
 }
@@ -901,6 +927,35 @@ pub async fn execute_device_task(
     params: Arc<JobParams>,
     is_running: Arc<AtomicBool>,
     tx: broadcast::Sender<String>,
+) -> DeviceResult {
+    let mode = params.mode.clone();
+    let mut device = None;
+    let record = run_device_task(client, target_item, params, is_running, tx, &mut device).await;
+    let device = device.filter(|_| record.status == "Success").and_then(|info| complete_device_info(info, &mode, &record.details));
+    DeviceResult { record, device }
+}
+
+/// Adds the serial and MAC that the action itself read. `None` when the device cannot be identified.
+fn complete_device_info(mut info: DeviceInfo, mode: &str, details: &[String]) -> Option<DeviceInfo> {
+    let first = match mode {
+        "extract_data" | "extract_data_ap" => Some(1),
+        "bundle_check" => Some(0),
+        _ => None,
+    };
+    if let Some(i) = first {
+        info.serial = details.get(i).and_then(|v| known(v));
+        info.mac = details.get(i + 1).and_then(|v| known(v));
+    }
+    (info.serial.is_some() || info.mac.is_some()).then_some(info)
+}
+
+async fn run_device_task(
+    client: &Client,
+    target_item: String,
+    params: Arc<JobParams>,
+    is_running: Arc<AtomicBool>,
+    tx: broadcast::Sender<String>,
+    device: &mut Option<DeviceInfo>,
 ) -> DeviceRecord {
     if !is_running.load(Ordering::Relaxed) {
         return DeviceRecord {
@@ -989,6 +1044,9 @@ pub async fn execute_device_task(
         }
     }
 
+    if !is_running.load(Ordering::Relaxed) {
+        return failed(target_item, vec!["Cancelled before any change".to_string()]);
+    }
     let active_pwd = match found_password {
         Some(p) => p,
         None => {
@@ -1011,6 +1069,12 @@ pub async fn execute_device_task(
         is_ubus,
     };
     let ssh_port = if params.ssh_port == 0 { 22 } else { params.ssh_port };
+    let mut info = DeviceInfo { password: active_pwd.clone(), ..Default::default() };
+    if matches!(mode, "check_wifi" | "add_mac") {
+        // Read now: adding a MAC restarts Wi-Fi.
+        (info.serial, info.mac) = session.identity().await;
+    }
+    *device = Some(info);
 
     if mode == "verify" {
         let _ = tx.send(format!("[SUCCESS] {} Password verified ({}).", target_item, mask_password(&active_pwd)));
@@ -1189,9 +1253,7 @@ pub async fn execute_device_task(
             let clean_ip = target_item.replace(':', "_port_");
             let timestamp = chrono::Local::now().format("%Y-%m-%d_%H%M%S").to_string();
             let filename = format!("{}_{}.tar.gz", clean_ip, timestamp);
-            let cfg = crate::config::load_config();
-            let base_dir = if cfg.results_dir.trim().is_empty() { "results".to_string() } else { cfg.results_dir };
-            let device_backup_dir = std::path::Path::new(&base_dir).join("backups").join(&clean_ip);
+            let device_backup_dir = crate::config::results_dir().join("backups").join(&clean_ip);
             let _ = std::fs::create_dir_all(&device_backup_dir);
             let file_path = device_backup_dir.join(&filename);
             let rel_path = format!("backups/{}/{}", clean_ip, filename);
@@ -1664,24 +1726,26 @@ pub async fn run_automation_sequence(
                     tx.clone(),
                 );
 
-                let record = match tokio::time::timeout(task_timeout, task_fut).await {
-                    Ok(rec) => rec,
+                let outcome = tokio::select! {
+                    done = tokio::time::timeout(task_timeout, task_fut) => done,
+                    // No result is stored, so the device is listed as cancelled.
+                    _ = wait_for_cancel(&is_running), if can_abort_immediately(&params.mode) => break,
+                };
+                let result = match outcome {
+                    Ok(done) => done,
                     Err(_) => {
                         let _ = tx.send(format!("[ERROR] {} Task timed out ({}s limit exceeded).", item, task_timeout.as_secs()));
-                        DeviceRecord {
-                            ip: item.clone(),
-                            status: "Failed".to_string(),
-                            details: vec![format!("Timeout ({}s)", task_timeout.as_secs())],
-                        }
+                        let details = vec![format!("Timeout ({}s)", task_timeout.as_secs())];
+                        DeviceResult { record: failed(item.clone(), details), device: None }
                     }
                 };
 
                 {
                     let mut lock = results_store.lock().await;
-                    lock.insert(item.clone(), record.clone());
+                    lock.insert(item.clone(), result.record.clone());
                 }
 
-                let payload = serde_json::to_string(&record).unwrap_or_default();
+                let payload = serde_json::to_string(&result).unwrap_or_default();
                 let _ = tx.send(format!("RESULT:{}", payload));
 
                 let current = completed_counter.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1857,11 +1921,7 @@ pub async fn run_automation_sequence(
         rows: excel_rows,
     };
 
-    let cfg = crate::config::load_config();
-    let results_dir = if cfg.results_dir.trim().is_empty() { "results" } else { cfg.results_dir.trim() };
-    let filename = crate::excel::save_excel(&export_data, results_dir)?;
-    let _ = tx_stream.send(format!("DONE:{}", filename));
-    Ok(filename)
+    crate::excel::save_excel(&export_data, &crate::config::results_dir().to_string_lossy())
 }
 
 pub async fn reboot_device_direct(

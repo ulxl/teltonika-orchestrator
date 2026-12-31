@@ -144,6 +144,11 @@ impl UpdateControl {
         self.advance(IDLE, DOWNLOADING)
     }
 
+    /// Undoes `begin` when the update cannot start after all.
+    pub fn release(&self) {
+        self.0.store(IDLE, Ordering::SeqCst);
+    }
+
     /// Works only while downloading. Once files are being replaced it is too late.
     pub fn cancel(&self) -> bool {
         self.advance(DOWNLOADING, CANCELLING)
@@ -230,7 +235,7 @@ pub async fn run_update(control: &UpdateControl, tx: Sender<String>) {
             let _ = tx.send(format!("[UPDATE_ERROR] {}", e));
         }
     }
-    control.0.store(IDLE, Ordering::SeqCst);
+    control.release();
 }
 
 async fn apply_update(control: &UpdateControl, tx: &Sender<String>) -> Result<(), String> {

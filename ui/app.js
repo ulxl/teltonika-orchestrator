@@ -4,6 +4,16 @@ function apiFetch(url, options = {}) {
     return fetch(url, { ...options, headers: { ...(options.headers || {}), 'X-Session-Token': SESSION_TOKEN } });
 }
 
+async function readError(res) {
+    const body = await res.text().catch(() => '');
+    try {
+        const parsed = JSON.parse(body);
+        return parsed.message || parsed.error || body;
+    } catch (_) {
+        return body || `HTTP ${res.status}`;
+    }
+}
+
 // Device data (SSIDs, logs, versions) is untrusted. Render it only through these text helpers.
 function setLines(el, lines) {
     el.replaceChildren();
@@ -146,6 +156,9 @@ function bindUiActions() {
 
 let eventSource = null;
 let currentTemplates = [];
+let configLoaded = false;
+// Serial, MAC and working password per target, as confirmed by the device.
+const deviceInfo = new Map();
 let currentStandardPasswords = ['qwerty123', 'qwerty123!'];
 let editingTemplateName = null;
 let allTargetIps = [];
@@ -327,8 +340,8 @@ async function closeSettingsModal() {
 }
 
 async function saveSettingsModal() {
-    await saveCurrentConfig();
-    const status = document.getElementById('settingsSaveStatus');
+    const saved = await saveCurrentConfig();
+    const status = saved && document.getElementById('settingsSaveStatus');
     if (status) {
         status.style.display = 'inline';
         setTimeout(() => {
@@ -447,6 +460,8 @@ function changeDefaultPorts() {
 }
 
 async function saveCurrentConfig() {
+    // Without the loaded settings, saving would replace the templates with an empty list.
+    if (!configLoaded) return false;
     const themeSelect = document.getElementById('settingsThemeSelect');
     const theme = themeSelect ? themeSelect.value : (document.body.classList.contains('dark-mode') ? 'dark' : 'light');
     const fontFamilySelect = document.getElementById('settingsFontFamilySelect');
@@ -483,7 +498,7 @@ async function saveCurrentConfig() {
     }
 
     try {
-        await apiFetch('/api/templates', {
+        const res = await apiFetch('/api/templates', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -500,7 +515,12 @@ async function saveCurrentConfig() {
                 default_ssh_port: sshPort
             })
         });
-    } catch (_) {}
+        if (!res.ok) throw new Error(await readError(res));
+        return true;
+    } catch (e) {
+        alert('Settings were not saved. ' + e.message);
+        return false;
+    }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -885,6 +905,7 @@ async function loadTemplates() {
         if (res.ok) {
             const data = await res.json();
             currentTemplates = data.templates || [];
+            configLoaded = true;
             if (data.workspace_dir) {
                 currentWorkspaceDir = data.workspace_dir;
                 const wsInput = document.getElementById('settingsWorkspaceDir');
@@ -948,8 +969,13 @@ async function loadTemplates() {
                 const modal = document.getElementById('firstRunModal');
                 if (modal) modal.style.display = 'flex';
             }
+            if (data.notice) alert(data.notice);
+        } else {
+            throw new Error(await readError(res));
         }
-    } catch (_) {}
+    } catch (e) {
+        alert('Settings could not be loaded, so changes will not be saved. Restart the app to try again.\n\n' + e.message);
+    }
 }
 
 function renderTemplateSelect(activeName) {
@@ -1352,7 +1378,7 @@ async function submitFirstRunSetup() {
             document.getElementById('firstRunModal').style.display = 'none';
             await loadTemplates();
         } else {
-            alert('Failed to initialize workspace directory.');
+            alert('Setup failed. ' + await readError(res));
         }
     } catch (e) {
         alert('Error connecting to engine: ' + e);
@@ -1514,6 +1540,7 @@ async function executeSequence(ipsToRun = null) {
         document.getElementById('exportStatusText').innerText = '';
         document.getElementById('logsContainer').innerHTML = '';
         storedLogs = [];
+        deviceInfo.clear();
         executionStartTime = Date.now();
     } else {
         execFailed = Math.max(0, execFailed - ips.length);
@@ -1572,14 +1599,7 @@ async function executeSequence(ipsToRun = null) {
         const res = await apiFetch('/api/start', { method: 'POST', body: formData });
         if (!res.ok) {
             if (eventSource) eventSource.close();
-            let errMsg = 'Failed to start automation';
-            const body = await res.text();
-            try {
-                const err = JSON.parse(body);
-                errMsg = err.error || err.message || errMsg;
-            } catch (_) {
-                errMsg = body || `HTTP ${res.status}`;
-            }
+            const errMsg = await readError(res);
             alert(errMsg);
             resetExecutionUI();
             setEngineStatus('Engine Ready', '');
@@ -1622,12 +1642,13 @@ async function cancelSequence() {
     try {
         await apiFetch('/api/stop', { method: 'POST' });
     } catch (_) {}
+    // Reads stop at once. A device that is being changed finishes first, so show the log meanwhile.
     setTimeout(() => {
-        if (isCancelling) {
-            hideCancellingState();
-            finishExecution();
-        }
-    }, 5000);
+        if (!isCancelling) return;
+        document.getElementById('cancellingOverlay').style.display = 'none';
+        setEngineStatus('Finishing current device...', 'cancelling');
+        appendConsoleLog('[INFO] Waiting for the current device to finish safely. No further devices will be started.');
+    }, 3000);
 }
 
 function scheduleDomFlush() {
@@ -1772,6 +1793,8 @@ function applyResultPayload(raw) {
             ip = parsed.ip || '';
             status = parsed.status || 'Failed';
             details = Array.isArray(parsed.details) ? parsed.details : [];
+            if (parsed.device) deviceInfo.set(ip, parsed.device);
+            else deviceInfo.delete(ip);
         } catch (_) {
             const parts = raw.split('|');
             ip = parts[0] || '';
@@ -2245,46 +2268,16 @@ function exportRmsCsv() {
         alert('No device results available to export.');
         return;
     }
-    const action = document.getElementById('action').value;
     const csvLines = ['mac,serial,name,password_confirmation'];
     let count = 0;
 
     rows.forEach(r => {
         const ip = r.getAttribute('data-ip') || '';
-        const rowPort = r.getAttribute('data-port') || document.getElementById('port')?.value || '';
-        const status = r.getAttribute('data-status') || '';
-        if (status !== 'Success') return;
-
-        const cells = Array.from(r.children).map(td => td.innerText.trim());
-        let sn = '';
-        let mac = '';
-        let pwd = '';
-
-        if (action === 'extract_data') {
-            sn = cells[4] || '';
-            mac = cells[5] || '';
-            pwd = document.getElementById('passwords').value.split(',')[0].trim() || 'qwerty123';
-        } else if (action === 'extract_data_ap') {
-            sn = cells[4] || '';
-            mac = cells[5] || '';
-            pwd = document.getElementById('passwords').value.split(',')[0].trim() || 'qwerty123';
-        } else if (action === 'bundle_check') {
-            sn = cells[3] || '';
-            mac = cells[4] || '';
-            pwd = cells[5] || '';
-        } else if (action === 'check_wifi' || action === 'add_mac') {
-            mac = cells[3] || '';
-            pwd = document.getElementById('passwords').value.split(',')[0].trim() || 'qwerty123';
-        } else {
-            pwd = cells[3] || document.getElementById('passwords').value.split(',')[0].trim() || 'qwerty123';
-        }
-
-        const cleanMac = formatMacColon(mac);
-        const deviceName = formatRmsDeviceName(ip, rowPort);
-        if (sn || cleanMac) {
-            csvLines.push(`${csvEscape(cleanMac)},${csvEscape(sn)},${csvEscape(deviceName)},${csvEscape(pwd)}`);
-            count++;
-        }
+        const info = deviceInfo.get(ip);
+        if (r.getAttribute('data-status') !== 'Success' || !info) return;
+        const name = formatRmsDeviceName(ip, r.getAttribute('data-port'));
+        csvLines.push([formatMacColon(info.mac), info.serial, name, info.password].map(csvEscape).join(','));
+        count++;
     });
 
     if (count === 0) {
@@ -2349,7 +2342,7 @@ function finishExecution(filename) {
         document.getElementById('exportStatusText').innerText = `Exported: ${filename}`;
     }
 
-    if (successCount > 0) {
+    if (deviceInfo.size > 0) {
         const rmsBtn = document.getElementById('exportRmsBtn');
         if (rmsBtn) rmsBtn.style.display = 'inline-flex';
     }

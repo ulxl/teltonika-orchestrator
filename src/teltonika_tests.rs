@@ -251,6 +251,7 @@ async fn closed_port_never_reaches_another_device() {
     let client = create_http_client();
     for mode in ["restore_config", "standardize", "reboot"] {
         let rec = execute_device_task(&client, format!("127.0.0.1:{}", closed), Arc::new(job(mode, "443".into())), Arc::new(AtomicBool::new(true)), broadcast::channel(64).0).await;
+        let rec = rec.record;
         assert_eq!((rec.status.as_str(), rec.details[0].as_str()), ("Failed", "Unreachable / Port Closed"));
     }
     let err = reboot_device_direct(&client, format!("127.0.0.1:{}", closed), "admin", &["old".into()], "443", broadcast::channel(64).0).await;
@@ -402,4 +403,31 @@ async fn firmware_success_requires_a_confirmed_reboot() {
     });
     futures::future::join_all(runs).await;
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn rms_data_comes_from_the_device() {
+    let info = || DeviceInfo { password: "real".into(), ..Default::default() };
+    let details = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let got = complete_device_info(info(), "extract_data", &details(&["FW", "111", "AA", "imei"])).unwrap();
+    assert_eq!((got.serial.as_deref(), got.mac.as_deref(), got.password.as_str()), (Some("111"), Some("AA"), "real"));
+    let got = complete_device_info(info(), "bundle_check", &details(&["222", "N/A", "real"])).unwrap();
+    assert_eq!((got.serial.as_deref(), got.mac), (Some("222"), None));
+    // Whitelisted client MACs must never be taken for the device.
+    assert!(complete_device_info(info(), "check_wifi", &details(&["CC:CC:CC:CC:CC:CC", "ssid", "key"])).is_none());
+}
+
+#[tokio::test]
+async fn cancel_stops_reads_quickly_and_lists_them_as_cancelled() {
+    // Accepts connections but never answers.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("127.0.0.1:{}", silent.local_addr().unwrap().port());
+    let params = JobParams { ips: vec![target.clone()], all_input_ips: vec![target], ..job("verify", "443".into()) };
+    let keep_running = Arc::new(AtomicBool::new(true));
+    let (tx, store) = (broadcast::channel(64).0, Arc::new(Mutex::new(HashMap::new())));
+    let run = tokio::spawn(run_automation_sequence(Arc::new(params), keep_running.clone(), store.clone(), tx));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    keep_running.store(false, Ordering::Relaxed);
+    tokio::time::timeout(Duration::from_secs(2), run).await.expect("cancel took too long").unwrap().unwrap();
+    assert!(store.lock().await.is_empty());
 }

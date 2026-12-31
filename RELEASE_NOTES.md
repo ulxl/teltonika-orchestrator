@@ -1,18 +1,9 @@
-New in v1.4.3
+New in v1.5.0
 
-- Visible, cancellable updates: the download now shows its progress bar and can be cancelled. Slow connections no longer hit a five-minute limit.
-- Safer updates: an update cannot start while an operation is running, and incomplete downloads are never installed.
-
-Also included from v1.4.1 and v1.4.2
-
-- A failed update check now explains the cause, for example when GitHub's hourly limit is reached and when to try again.
-- The update panel shows release notes as formatted text (since v1.4.1).
-
-Also included if you are updating from v1.3.1 or older
-
-- Actions that change a device never fall back to another port.
-- Add MAC extends only whitelists that are already active, unless you opt in.
-- Password changes, firmware upgrades and restores are verified before they are reported as successful.
-- The local API is protected by a session token.
+- Correct RMS export: the CSV uses the serial number and MAC read from each device and the password that actually worked. Whitelisted client MACs are never exported as devices.
+- Protected settings: settings are written safely with an automatic backup. A damaged file is kept and the backup is restored, and setup uses existing settings in the chosen folder instead of replacing them.
+- Reliable cancel: a new operation cannot start until the cancelled one has really stopped. Reads stop at once, and a device that is being changed finishes first.
+- Close confirmation: closing the window during an operation or update asks first.
+- Fresh files only: each operation uses its own firmware or backup file, which is deleted afterwards. A failed upload stops the operation.
 
 Try firmware upgrade and restore on one device before running them on a fleet.

@@ -60,6 +60,16 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 
 ---
 
+## What's New in v1.5.0
+
+- **Correct RMS export**: the CSV uses the serial number and MAC read from each device and the password that actually worked. Whitelisted client MACs are never exported as devices.
+- **Protected settings**: settings are written safely with an automatic backup. A damaged file is kept and the backup is restored, and setup uses existing settings in the chosen folder instead of replacing them.
+- **Reliable cancel**: a new operation cannot start until the cancelled one has really stopped. Reads stop at once, and a device that is being changed finishes first.
+- **Close confirmation**: closing the window during an operation or update asks first.
+- **Fresh files only**: each operation uses its own firmware or backup file, which is deleted afterwards. A failed upload stops the operation.
+
+---
+
 ## What's New in v1.4.3
 
 - **Visible, cancellable updates**: the download now shows its progress bar and can be cancelled. Slow connections no longer hit a five-minute limit.
@@ -166,6 +176,7 @@ All configuration and custom templates are stored locally in the workspace direc
 ├── src/
 │   ├── config.rs          # Workspace and configuration lifecycle management
 │   ├── excel.rs           # Multi-sheet Excel report generator
+│   ├── job.rs             # Single-job control and temporary upload files
 │   ├── lib.rs             # Module definitions
 │   ├── main.rs            # Application entrypoint & Wry WebView2 window
 │   ├── server.rs          # Axum HTTP routes, SSE streaming & API handlers
