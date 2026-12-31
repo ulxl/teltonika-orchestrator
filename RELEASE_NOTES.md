@@ -1,6 +1,7 @@
-New in v1.4.1
+New in v1.4.2
 
-- The update panel now shows release notes as formatted text instead of raw Markdown.
+- A failed update check now explains the cause, for example when GitHub's hourly limit is reached and when to try again.
+- The update panel shows release notes as formatted text (since v1.4.1).
 
 Also included if you are updating from v1.3.1 or older
 

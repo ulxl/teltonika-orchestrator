@@ -60,6 +60,12 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 
 ---
 
+## What's New in v1.4.2
+
+- **Clear update errors**: a failed update check now explains the cause, such as GitHub's hourly limit (with the time to try again) or a missing connection, instead of "HTTP 500".
+
+---
+
 ## What's New in v1.4.1
 
 - **Readable update notes**: the update panel shows release notes with headings, lists and bold text instead of raw Markdown.

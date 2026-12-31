@@ -43,6 +43,26 @@ pub fn cleanup_old_executable() {
     }
 }
 
+/// Explains a refused update check. GitHub allows 60 anonymous requests per hour for each IP address.
+fn describe_refusal(status: u16, remaining: Option<&str>, reset_epoch: Option<&str>) -> String {
+    if status == 429 || (status == 403 && remaining == Some("0")) {
+        let reset = reset_epoch
+            .and_then(|v| v.parse::<i64>().ok())
+            .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+            // One minute later, because the display drops the seconds.
+            .map(|t| (t + chrono::Duration::minutes(1)).with_timezone(&chrono::Local).format("%H:%M").to_string());
+        return match reset {
+            Some(time) => format!("GitHub's hourly limit for update checks is reached. Try again after {}.", time),
+            None => "GitHub's hourly limit for update checks is reached. Try again in an hour.".to_string(),
+        };
+    }
+    match status {
+        404 => "No published release was found.".to_string(),
+        500..=599 => format!("GitHub is having problems (HTTP {}). Try again later.", status),
+        _ => format!("GitHub refused the update check (HTTP {}).", status),
+    }
+}
+
 pub async fn check_for_updates() -> Result<CheckUpdateResult, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
@@ -56,10 +76,11 @@ pub async fn check_for_updates() -> Result<CheckUpdateResult, String> {
         .header("Accept", "application/vnd.github.v3+json")
         .send()
         .await
-        .map_err(|e| format!("Failed to reach GitHub: {}", e))?;
+        .map_err(|_| "Cannot reach GitHub. Check the internet connection.".to_string())?;
 
     if !res.status().is_success() {
-        return Err(format!("GitHub returned HTTP {}", res.status()));
+        let header = |name: &str| res.headers().get(name).and_then(|v| v.to_str().ok());
+        return Err(describe_refusal(res.status().as_u16(), header("x-ratelimit-remaining"), header("x-ratelimit-reset")));
     }
 
     let val: serde_json::Value = res.json().await.map_err(|e| format!("Failed to parse release JSON: {}", e))?;
@@ -185,6 +206,18 @@ pub async fn apply_update(tx: tokio::sync::broadcast::Sender<String>) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_checks_are_explained() {
+        let limited = describe_refusal(403, Some("0"), Some("1798724384"));
+        let expected = chrono::DateTime::from_timestamp(1798724384 + 60, 0).unwrap().with_timezone(&chrono::Local).format("%H:%M").to_string();
+        assert!(limited.contains("hourly limit") && limited.contains(&expected), "{}", limited);
+        assert!(describe_refusal(403, Some("0"), Some("junk")).contains("in an hour"));
+        assert!(describe_refusal(429, None, None).contains("hourly limit"));
+        assert!(!describe_refusal(403, Some("12"), None).contains("limit is reached"));
+        assert!(describe_refusal(404, Some("5"), None).contains("No published release"));
+        assert!(describe_refusal(503, None, None).contains("503"));
+    }
 
     #[test]
     fn test_version_parsing_and_comparison() {

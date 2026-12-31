@@ -1203,6 +1203,7 @@ async function checkForAppUpdate(silent = false) {
     try {
         const res = await apiFetch('/api/check-update');
         if (!res.ok) {
+            const reason = (await res.json().catch(() => ({}))).message || `Update check failed (HTTP ${res.status}).`;
             if (!silent) {
                 if (banner) {
                     banner.style.display = 'flex';
@@ -1211,7 +1212,7 @@ async function checkForAppUpdate(silent = false) {
                 }
                 if (bannerText) {
                     bannerText.style.color = '#ef4444';
-                    bannerText.innerText = 'Failed to check updates (HTTP ' + res.status + ')';
+                    bannerText.innerText = reason;
                 }
                 if (installBtn) installBtn.style.display = 'none';
                 if (notesText) notesText.innerText = '';
