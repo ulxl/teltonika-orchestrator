@@ -60,6 +60,12 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 
 ---
 
+## What's New in v1.4.1
+
+- **Readable update notes**: the update panel shows release notes with headings, lists and bold text instead of raw Markdown.
+
+---
+
 ## What's New in v1.4.0
 
 This release makes batch actions safer and their results trustworthy.

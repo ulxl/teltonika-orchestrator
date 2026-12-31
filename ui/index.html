@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Teltonika Orchestrator v1.4.0</title>
+    <title>Teltonika Orchestrator v1.4.1</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800;900&family=Geist+Mono:wght@400;500;600;700&family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,600&display=swap" rel="stylesheet">
@@ -1134,6 +1134,14 @@
                 margin-bottom: 12px;
             }
         }
+            .release-notes { font-size: 12px; line-height: 1.5; color: var(--text-secondary); max-height: 180px; overflow-y: auto; }
+        .release-notes h4 { margin: 10px 0 4px; font-size: 12.5px; font-weight: 700; color: var(--text-primary); }
+        .release-notes h4:first-child { margin-top: 0; }
+        .release-notes p { margin: 0 0 6px; }
+        .release-notes ul { margin: 0 0 6px; padding-left: 18px; }
+        .release-notes li { margin-bottom: 3px; }
+        .release-notes strong { color: var(--text-primary); }
+        .release-notes code { font-family: var(--font-mono); font-size: 11px; }
     </style>
 </head>
 <body>
@@ -1142,7 +1150,7 @@
             <div class="header-title-group">
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <div class="header-brand">Teltonika <span class="accent-serif">Orchestrator</span></div>
-                    <span class="version-badge">v1.4.0</span>
+                    <span class="version-badge">v1.4.1</span>
                 </div>
                 <div class="header-sub">Native Automation Suite</div>
             </div>
@@ -1438,7 +1446,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <span style="font-weight: 800; font-size: 13.5px; color: var(--text-primary);">Teltonika Orchestrator</span>
-                            <span class="version-badge" id="appVersionBadge">v1.4.0</span>
+                            <span class="version-badge" id="appVersionBadge">v1.4.1</span>
                         </div>
                         <button type="button" class="btn btn-secondary btn-sm" id="btnCheckUpdate" data-click="checkForAppUpdate" style="font-size: 11px; padding: 2px 10px; height: 26px;">Check for Updates</button>
                     </div>
@@ -1447,7 +1455,7 @@
                             <span id="updateBannerText" style="font-weight: 700; color: var(--accent-primary);">New version available!</span>
                             <button type="button" class="btn btn-primary btn-sm" id="btnInstallUpdate" data-click="installAppUpdate" style="font-size: 11px; padding: 2px 10px; height: 24px;">Update Now</button>
                         </div>
-                        <div id="updateNotesText" style="font-size: 11px; color: var(--text-secondary); max-height: 80px; overflow-y: auto; white-space: pre-wrap; line-height: 1.4;"></div>
+                        <div id="updateNotesText" class="release-notes"></div>
                         <div id="updateProgressContainer" style="display: none; flex-direction: column; gap: 4px; margin-top: 4px;">
                             <div style="display: flex; justify-content: space-between; font-size: 10.5px; font-weight: 600;">
                                 <span id="updateProgressLabel">Downloading...</span>

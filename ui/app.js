@@ -47,6 +47,43 @@ function renderLogLine(line, time, msg) {
     }
 }
 
+function appendInlineMarkdown(el, text) {
+    for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\))/)) {
+        const link = part.match(/^\[([^\]]+)\]\([^)\s]+\)$/);
+        if (/^\*\*[^*]+\*\*$/.test(part)) {
+            const bold = document.createElement('strong');
+            bold.textContent = part.slice(2, -2);
+            el.appendChild(bold);
+        } else if (/^`[^`]+`$/.test(part)) {
+            const code = document.createElement('code');
+            code.textContent = part.slice(1, -1);
+            el.appendChild(code);
+        } else if (part) {
+            el.appendChild(document.createTextNode(link ? link[1] : part));
+        }
+    }
+}
+
+// Covers the Markdown used in release notes: headings, lists, bold, code and links. Never parses HTML.
+function renderReleaseNotes(el, markdown) {
+    el.replaceChildren();
+    let list = null;
+    for (const raw of markdown.split(/\r?\n/)) {
+        const line = raw.trim();
+        const heading = line.match(/^#{1,6}\s+(.*)$/);
+        const item = line.match(/^[-*+]\s+(.*)$/);
+        if (!item) list = null;
+        if (!line || /^(-{3,}|\*{3,})$/.test(line)) continue;
+        if (item && !list) {
+            list = document.createElement('ul');
+            el.appendChild(list);
+        }
+        const block = document.createElement(item ? 'li' : heading ? 'h4' : 'p');
+        appendInlineMarkdown(block, item ? item[1] : heading ? heading[1] : line);
+        (item ? list : el).appendChild(block);
+    }
+}
+
 // The page policy blocks inline handlers, so the markup names an entry of this table instead.
 const UI_ACTIONS = {
     toggleTheme: () => toggleTheme(),
@@ -1194,7 +1231,7 @@ async function checkForAppUpdate(silent = false) {
                 bannerText.innerText = 'Update Available: ' + data.latest_version;
             }
             if (notesText) {
-                notesText.innerText = data.release_notes || 'No release notes provided.';
+                renderReleaseNotes(notesText, data.release_notes || 'No release notes provided.');
             }
             if (installBtn) {
                 installBtn.style.display = 'inline-block';
