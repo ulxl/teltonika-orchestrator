@@ -86,12 +86,15 @@ function updateSummaryMetrics() {
     }
 }
 
-function prepareTableRows(ips) {
+/** `targets` lists the rows of a running operation, where the bundle ports are already included. */
+function prepareTableRows(ips, targets = null) {
     const tbody = document.getElementById('resultsBody');
     tbody.innerHTML = '';
 
     let targetItems = [];
-    if (isBundleAction()) {
+    if (targets) {
+        targetItems = [...targets];
+    } else if (isBundleAction()) {
         ips.forEach(host => bundlePorts.forEach(b => targetItems.push(`${host}:${b.port}`)));
     } else {
         targetItems = [...ips];
@@ -563,8 +566,5 @@ function exportRmsCsv() {
 }
 
 async function openLatestExcel() {
-    if (!latestExcelFilename) return;
-    try {
-        await apiFetch(`/api/open/${encodeURIComponent(latestExcelFilename)}`);
-    } catch (_) {}
+    if (latestExcelFilename) await openResultFile(latestExcelFilename);
 }

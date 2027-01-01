@@ -40,13 +40,15 @@ Later versions are installed from **Settings > Check for Updates**.
 
 - The app remembers the certificate and SSH key of each device. If they change, no password is sent until you trust the new identity.
 - Updates are installed only with a valid signature for that exact version.
-- No passwords are built in. Your passwords and device lists stay on your computer and are sent only to your devices. They are saved as plain text in the workspace folder, so keep that folder private.
+- No passwords are built in. Your passwords and device lists stay on your computer and are sent only to your devices. Saved passwords are encrypted for your Windows account. Excel results can contain passwords as readable text, so keep the workspace folder private.
 
-## What's New in v1.8.0
+## What's New in v1.9.0
 
-- **Bahasa Indonesia**: the whole app is now available in everyday Indonesian, including messages, logs and failure reasons. English stays the default.
-- **Switch any time**: choose the language under Settings > Language. Finished results change too, and the choice is kept after a restart.
-- **Same files**: Excel reports and the RMS export stay in English, so existing files and imports keep working.
+- **History**: open past results from the new History button, including Excel files of older versions, without leaving the app.
+- **Confirmation where it matters**: firmware updates, restores and password changes show the devices and file first. Checks and backups still start at once.
+- **Encrypted passwords**: saved passwords are encrypted for your Windows account. Existing ones are converted at the first start, and templates are edited as before.
+- **Reliable status**: if the live log is interrupted or the page is reloaded, the app reconnects and shows the real progress and results.
+- **Automatic clean-up**: choose how many Excel results to keep in Settings. The default keeps all of them, and device backups are never deleted.
 
 See the [changelog](CHANGELOG.md) for all versions.
 

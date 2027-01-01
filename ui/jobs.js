@@ -1,5 +1,21 @@
 // Starts, follows and cancels operations.
 
+/** Asks before actions that can lock out or interrupt devices. Every other action starts at once. */
+function confirmRiskyAction(action, ips, file) {
+    const count = ips.length;
+    const password = document.getElementById('standardPasswordInput').value.split(',')[0].trim();
+    const question = {
+        update_firmware: `Update the firmware of ${count} device(s)?\n\nFile: ${file && file.name}\n\nThe devices restart and are offline for a few minutes.`,
+        restore_config: `Restore this backup to ${count} device(s)?\n\nFile: ${file && file.name}\n\nTheir current configuration is replaced and they restart.`,
+        standardize: `Change the admin password of ${count} device(s)?\n\nThe new password is the first one under Standard Admin Passwords.`
+    }[action];
+    if (!question) return true;
+    const shown = ips.slice(0, 10).join('\n') + (count > 10 ? t(`\n...and ${count - 10} more`) : '');
+    const warning = action === 'standardize' && PUBLISHED_PASSWORDS.includes(password)
+        ? '\n\n' + t('Warning: this password was the default of older app versions, so it is publicly known.') : '';
+    return confirm(`${t(question)}${warning}\n\n${shown}`);
+}
+
 async function executeSequence(ipsToRun = null) {
     const isRetry = Boolean(ipsToRun);
     const list = isRetry ? { items: ipsToRun, invalid: [] } : readIpList();
@@ -22,9 +38,6 @@ async function executeSequence(ipsToRun = null) {
             alert(t('Please enter the new standard password first.'));
             return;
         }
-        if (PUBLISHED_PASSWORDS.includes(target) && !confirm(t('This password was the default of older app versions, so it is publicly known. Set it on the devices anyway?'))) {
-            return;
-        }
     }
     const fileInput = document.getElementById('firmwareFileInput');
     if (action === 'update_firmware' && (!fileInput.files || !fileInput.files[0])) {
@@ -37,6 +50,9 @@ async function executeSequence(ipsToRun = null) {
         alert(t('Please select a backup (.tar.gz) file first.'));
         return;
     }
+
+    const file = (action === 'update_firmware' ? fileInput : backupInput).files[0];
+    if (!confirmRiskyAction(action, ips, file)) return;
 
     const enableMacFilter = action === 'add_mac' && document.getElementById('enableMacFilter').checked;
     if (enableMacFilter && !confirm(t(`Turn on the MAC whitelist on ${ips.length} device(s)? Every Wi-Fi client that is not listed will be disconnected.`))) {
@@ -81,17 +97,7 @@ async function executeSequence(ipsToRun = null) {
         updateSummaryMetrics();
     }
 
-    isCancelling = false;
-    hideCancellingState();
-    setEngineStatus('Executing...', 'running');
-    document.getElementById('runBtn').style.display = 'none';
-    const stopBtn = document.getElementById('stopBtn');
-    stopBtn.style.display = 'inline-flex';
-    stopBtn.disabled = false;
-    setText(stopBtn, 'Cancel Operation');
-    document.getElementById('progressBox').style.display = 'block';
-    document.getElementById('progressBar').style.width = '0%';
-    document.getElementById('progressBar').style.background = 'var(--progress-active)';
+    showExecutionUI();
 
     const formData = new FormData();
     formData.append('mode', action);
@@ -131,10 +137,60 @@ async function executeSequence(ipsToRun = null) {
             setEngineStatus('Engine Ready', '');
             return;
         }
+        // The stream may have reported the end already.
+        isFollowingRun = eventSource !== null;
+        if (isFollowingRun && eventSource.readyState === EventSource.CONNECTING) setEngineStatus('Reconnecting...', 'running');
     } catch (e) {
         alert(t('Request failed: ' + (e.message || e)));
         resetExecutionUI();
         setEngineStatus('Engine Ready', '');
+    }
+}
+
+function showExecutionUI() {
+    hideCancellingState();
+    setEngineStatus('Executing...', 'running');
+    document.getElementById('runBtn').style.display = 'none';
+    document.getElementById('stopBtn').style.display = 'inline-flex';
+    document.getElementById('progressBox').style.display = 'block';
+    document.getElementById('progressBar').style.width = '0%';
+    document.getElementById('progressBar').style.background = 'var(--progress-active)';
+}
+
+/** Fills in what the live log did not deliver, and ends the operation here if it has ended. */
+async function catchUp() {
+    if (!isFollowingRun) return;
+    const source = eventSource;
+    const res = await apiFetch('/api/status');
+    if (!res.ok) throw new Error(await readError(res));
+    const run = await res.json();
+    if (source !== eventSource || !isFollowingRun) return;
+    flushDomUpdates();
+    const open = new Set([...document.querySelectorAll('#resultsBody tr[data-status="Pending"]')].map(tr => tr.getAttribute('data-ip')));
+    run.results.filter(r => open.has(r.ip)).forEach(r => applyResultPayload(JSON.stringify(r)));
+    updateSummaryMetrics();
+    if (!run.active) return finishExecution(run.file || '');
+    document.getElementById('progressBar').style.width = `${execTotal > 0 ? (execSuccess + execFailed) / execTotal * 100 : 0}%`;
+    if (!isCancelling) setEngineStatus('Executing...', 'running');
+}
+
+/** Shows an operation that was already running when the page was loaded. */
+async function followRunningOperation() {
+    try {
+        const run = await readJson('/api/status');
+        if (!run.active || eventSource) return;
+        const category = { clear_arp: 'router', extract_data: 'router', check_wifi: 'ap', add_mac: 'ap', extract_data_ap: 'ap' }[run.mode];
+        switchCategory(category || 'general');
+        document.getElementById('action').value = run.mode;
+        onActionChange();
+        document.getElementById('port').value = run.port;
+        prepareTableRows([], run.targets);
+        showExecutionUI();
+        await startLogStream();
+        isFollowingRun = true;
+        await catchUp();
+    } catch (e) {
+        appendConsoleLog('[ERROR] ' + e.message);
     }
 }
 
@@ -283,6 +339,8 @@ function startLogStream() {
             }
         } else if (data.startsWith('LIVE:')) {
             appendConsoleLog(`[INFO] ${data.substring(5)}`);
+        } else if (data === 'RESYNC') {
+            catchUp().catch(() => {});
         } else if (data.startsWith('CANCEL_REQUESTED')) {
             showCancellingState();
         } else if (data.startsWith('RESULT:')) {
@@ -299,8 +357,21 @@ function startLogStream() {
 
     const source = eventSource;
     return new Promise((resolve, reject) => {
-        source.onopen = () => resolve();
+        let wasOpen = false;
+        source.onopen = () => {
+            if (wasOpen) {
+                appendConsoleLog('[INFO] The live log is connected again. Some lines may be missing, the results are complete.');
+                catchUp().catch(() => {});
+            }
+            wasOpen = true;
+            resolve();
+        };
         source.onerror = () => {
+            if (wasOpen && source.readyState === EventSource.CONNECTING) {
+                // The browser connects again on its own. The operation itself keeps running.
+                if (isFollowingRun) setEngineStatus('Reconnecting...', 'running');
+                return;
+            }
             source.close();
             setEngineStatus('Engine Ready', '');
             resetExecutionUI();
@@ -310,6 +381,7 @@ function startLogStream() {
 }
 
 function finishExecution(filename) {
+    isFollowingRun = false;
     flushDomUpdates();
     if (eventSource) {
         eventSource.close();

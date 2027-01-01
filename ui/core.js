@@ -49,6 +49,10 @@ const UI_ACTIONS = {
     pasteAndCleanIps: () => pasteAndCleanIps(),
     updateIpStats: () => updateIpStats(),
     openTemplateModal: () => openTemplateModal(),
+    openHistoryModal: () => openHistoryModal(),
+    closeHistoryModal: () => closeHistoryModal(),
+    loadMoreHistory: () => loadHistory(true),
+    backToHistory: () => showHistoryDetail(false),
     openScheduleModal: () => openScheduleModal(),
     closeScheduleModal: () => closeScheduleModal(),
     onScheduleActionChange: () => onScheduleActionChange(),
@@ -84,6 +88,7 @@ const UI_ACTIONS = {
     changeFontFamily: (el) => changeFontFamily(el.value),
     changeFontSize: (el) => changeFontSize(el.value),
     changeDefaultWorkers: (el) => changeDefaultWorkers(el.value),
+    changeKeepResults: (el) => changeKeepResults(el),
     changeDefaultPorts: () => changeDefaultPorts(),
     openWorkspaceFolder: () => openWorkspaceFolder(),
     changeWorkspaceDir: (el) => changeWorkspaceDir(el.value),
@@ -129,6 +134,8 @@ let activeLogFilter = 'all';
 let logSearchQuery = '';
 let storedLogs = [];
 let isCancelling = false;
+let isFollowingRun = false;
+let keepResults = 0;
 let currentWorkspaceDir = '';
 let currentResultsDir = 'results';
 let execTotal = 0;
@@ -152,11 +159,12 @@ document.addEventListener('DOMContentLoaded', () => {
     translateMarkup(document.body);
     bindUiActions();
     initSettings();
-    loadTemplates();
+    const settingsLoaded = loadTemplates();
     updateIpStats();
     switchCategory('general');
     initCopyListener();
     initTableResizing();
+    settingsLoaded.then(followRunningOperation);
     refreshSchedules();
     setInterval(refreshSchedules, 5000);
     setTimeout(() => checkForAppUpdate(true), 2500);

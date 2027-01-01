@@ -2,7 +2,8 @@
 use super::*;
 
 /// Writes one row per requested device to a new Excel file and returns its name.
-pub(super) fn save_report(params: &JobParams, records: &HashMap<String, DeviceRecord>, cancelled: bool) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+pub(super) fn save_report(params: &JobParams, records: &HashMap<String, DeviceResult>, cancelled: bool) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let records: HashMap<&String, &DeviceRecord> = records.iter().map(|(target, result)| (target, &result.record)).collect();
     let mut excel_rows = Vec::new();
 
     let is_ssid_extract = params.mode == "check_wifi";
@@ -158,9 +159,13 @@ pub(super) fn save_report(params: &JobParams, records: &HashMap<String, DeviceRe
     }
 
     let export_data = crate::excel::ExcelExportData {
+        action: params.mode.clone(),
         headers,
         rows: excel_rows,
     };
 
-    crate::excel::save_excel(&export_data, &crate::config::results_dir().to_string_lossy())
+    let dir = crate::config::results_dir();
+    let file = crate::excel::save_excel(&export_data, &dir.to_string_lossy())?;
+    crate::history::prune(&dir, crate::config::keep_results(), &file);
+    Ok(file)
 }

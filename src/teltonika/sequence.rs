@@ -15,7 +15,7 @@ pub(super) async fn wait_for_cancel(is_running: &AtomicBool) {
 pub async fn run_automation_sequence(
     params: Arc<JobParams>,
     is_running: Arc<AtomicBool>,
-    results_store: Arc<Mutex<HashMap<String, DeviceRecord>>>,
+    results_store: Arc<Mutex<HashMap<String, DeviceResult>>>,
     tx_stream: broadcast::Sender<String>,
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let total = params.ips.len();
@@ -85,7 +85,7 @@ pub async fn run_automation_sequence(
 
                 {
                     let mut lock = results_store.lock().await;
-                    lock.insert(item.clone(), result.record.clone());
+                    lock.insert(item.clone(), result.clone());
                 }
 
                 let payload = serde_json::to_string(&result).unwrap_or_default();

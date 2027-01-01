@@ -56,6 +56,8 @@ async function loadTemplates() {
                 if (el) el.value = data.default_ssh_port;
                 try { localStorage.setItem('teltonika_default_ssh_port', data.default_ssh_port); } catch (_) {}
             }
+            keepResults = data.keep_results || 0;
+            showKeepResults();
             if (Array.isArray(data.bundle_ports) && data.bundle_ports.length > 0) bundlePorts = data.bundle_ports;
             showBundlePorts();
             if (data.standard_passwords && Array.isArray(data.standard_passwords) && data.standard_passwords.length > 0) {
@@ -75,7 +77,7 @@ async function loadTemplates() {
                 const modal = document.getElementById('firstRunModal');
                 if (modal) modal.style.display = 'flex';
             }
-            if (data.notice) alert(t(data.notice));
+            if (data.notice) alert(data.notice.split('\n\n').map(t).join('\n\n'));
         } else {
             throw new Error(await readError(res));
         }

@@ -4,6 +4,8 @@ use std::fs;
 use std::path::Path;
 
 pub struct ExcelExportData {
+    /// Written to a hidden sheet for the history of the app.
+    pub action: String,
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
 }
@@ -125,6 +127,10 @@ pub fn save_excel(data: &ExcelExportData, results_dir_str: &str) -> Result<Strin
         let last_col = data.headers.len() as u16;
         worksheet.autofilter(0, 0, last_row, last_col)?;
     }
+
+    let info = workbook.add_worksheet();
+    info.set_name("Info")?.set_hidden(true);
+    info.write_string(0, 0, &data.action)?;
 
     workbook.save(&filepath)?;
     Ok(filename)

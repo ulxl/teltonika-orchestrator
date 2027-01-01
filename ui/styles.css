@@ -1147,3 +1147,13 @@ button:focus, .btn:focus, .tab-btn:focus, .theme-toggle-btn:focus {
 .schedule-checks { display: flex; flex-wrap: wrap; gap: 12px; }
 .schedule-checks label { display: flex; align-items: center; gap: 5px; font-weight: 400; text-transform: none; cursor: pointer; }
 .schedule-checks input { width: auto; }
+
+.history-modal { width: 1000px; }
+.history-modal .template-list { max-height: 60vh; overflow-y: auto; }
+.history-part { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.history-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
+.history-bar strong { color: var(--text-primary); font-size: 14px; }
+.history-bar .spacer { flex: 1; }
+.history-table { overflow: auto; max-height: 60vh; border: 1px solid var(--border-color); border-radius: 8px; }
+.history-table .results-table { table-layout: auto; width: max-content; }
+.history-table td { white-space: pre-line; max-width: 420px; vertical-align: top; user-select: text; }

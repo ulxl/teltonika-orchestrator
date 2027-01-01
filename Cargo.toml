@@ -1,6 +1,6 @@
 [package]
 name = "teltonika-orchestrator"
-version = "1.8.0"
+version = "1.9.0"
 edition = "2024"
 authors = ["Hilmy <https://github.com/ulxl>"]
 description = "High-Performance Teltonika Fleet Automation Engine built with Rust, Tokio, Axum & Wry."
@@ -22,6 +22,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart", "stream"] }
 rust_xlsxwriter = "0.108"
+calamine = "0.41"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 open = "5"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Every algorithm that old firmware may need must be listed here.

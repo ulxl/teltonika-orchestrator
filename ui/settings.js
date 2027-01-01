@@ -307,6 +307,27 @@ function changeBundlePorts(input) {
     saveCurrentConfig();
 }
 
+function showKeepResults() {
+    const select = document.getElementById('settingsKeepResults');
+    // A number that was typed into the settings file is shown and kept too.
+    if (![...select.options].some(o => Number(o.value) === keepResults)) {
+        const option = new Option('', keepResults);
+        setText(option, `Latest ${keepResults}`);
+        select.append(option);
+    }
+    select.value = String(keepResults);
+}
+
+function changeKeepResults(select) {
+    const wanted = Number(select.value);
+    const deletesMore = wanted > 0 && (keepResults === 0 || wanted < keepResults);
+    if (!deletesMore || confirm(t(`Keep only the latest ${wanted} Excel results? Older ones are deleted for good after the next operation.`))) {
+        keepResults = wanted;
+        saveCurrentConfig();
+    }
+    showKeepResults();
+}
+
 async function saveCurrentConfig() {
     // Without the loaded settings, saving would replace the templates with an empty list.
     if (!configLoaded) return false;
@@ -362,7 +383,8 @@ async function saveCurrentConfig() {
                 default_router_port: routerPort,
                 default_ap_port: apPort,
                 default_ssh_port: sshPort,
-                bundle_ports: bundlePorts
+                bundle_ports: bundlePorts,
+                keep_results: keepResults
             })
         });
         if (!res.ok) throw new Error(await readError(res));

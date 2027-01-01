@@ -1,5 +1,5 @@
 use axum::{
-    extract::{DefaultBodyLimit, Multipart, Path, Request, State},
+    extract::{DefaultBodyLimit, Multipart, Path, Query, Request, State},
     http::header,
     middleware::{self, Next},
     response::{
@@ -21,14 +21,24 @@ use tokio_stream::StreamExt;
 use crate::config::{results_dir, save_config, try_load_config, AppConfig};
 use crate::job::{JobControl, JobFile};
 use crate::targets::{expand_targets, parse_target};
-use crate::teltonika::{run_automation_sequence, DeviceRecord, JobParams};
+use crate::teltonika::{run_automation_sequence, DeviceResult, JobParams};
+
+/// The latest manual operation, for a page that lost the live log.
+#[derive(Default)]
+pub struct LastRun {
+    pub mode: String,
+    pub port: String,
+    /// Name of the report. `None` until the operation has ended.
+    pub file: Option<String>,
+}
 
 #[derive(Clone)]
 pub struct AppState {
     pub job: Arc<JobControl>,
     pub tx_stream: broadcast::Sender<String>,
-    pub results_store: Arc<Mutex<HashMap<String, DeviceRecord>>>,
+    pub results_store: Arc<Mutex<HashMap<String, DeviceResult>>>,
     pub all_input_ips: Arc<Mutex<Vec<String>>>,
+    pub last_run: Arc<Mutex<LastRun>>,
     pub session_token: Arc<str>,
     pub update: Arc<crate::updater::UpdateControl>,
     /// Id of the schedule that is running now.
@@ -43,6 +53,7 @@ impl AppState {
             tx_stream: broadcast::channel(4096).0,
             results_store: Default::default(),
             all_input_ips: Default::default(),
+            last_run: Default::default(),
             session_token: Arc::from(generate_session_token()),
             update: Default::default(),
             running_schedule: Default::default(),
@@ -110,6 +121,9 @@ pub fn create_router(state: AppState, port: u16) -> Router {
         .route("/api/apply-update", post(apply_update_endpoint))
         .route("/api/cancel-update", post(cancel_update_endpoint))
         .route("/api/start", post(start_job))
+        .route("/api/status", get(get_status))
+        .route("/api/history", get(get_history))
+        .route("/api/history/{file}", get(get_past_result))
         .route("/api/stop", post(stop_job))
         .route("/api/reboot", post(reboot_single_endpoint))
         .route("/api/trust-devices", post(trust_devices))
@@ -141,7 +155,7 @@ async fn serve_index() -> Response {
 }
 
 /// Style sheet and scripts of the page.
-const ASSETS: [(&str, &str); 12] = [
+const ASSETS: [(&str, &str); 13] = [
     ("styles.css", include_str!("../ui/styles.css")),
     ("lang-id.js", include_str!("../ui/lang-id.js")),
     ("i18n.js", include_str!("../ui/i18n.js")),
@@ -154,6 +168,7 @@ const ASSETS: [(&str, &str); 12] = [
     ("results.js", include_str!("../ui/results.js")),
     ("logs.js", include_str!("../ui/logs.js")),
     ("schedules.js", include_str!("../ui/schedules.js")),
+    ("history.js", include_str!("../ui/history.js")),
 ];
 
 async fn serve_asset(Path(name): Path<String>) -> Response {
@@ -338,7 +353,12 @@ async fn start_job(
         .filter(|m| !m.is_empty())
         .collect();
 
-    if !is_retry {
+    *state.last_run.lock().await = LastRun { mode: mode.clone(), port: port.clone(), file: None };
+    if is_retry {
+        // Until it is checked again, a device must not show its old result.
+        let mut results = state.results_store.lock().await;
+        target_items.iter().for_each(|target| { results.remove(target); });
+    } else {
         let mut all_ips_lock = state.all_input_ips.lock().await;
         *all_ips_lock = target_items.clone();
         state.results_store.lock().await.clear();
@@ -366,17 +386,50 @@ async fn start_job(
     tokio::spawn(async move {
         let tx = state.tx_stream.clone();
         let result = run_automation_sequence(job_params, job.keep_running.clone(), state.results_store.clone(), tx.clone()).await;
-        // Free the job first: the page may start the next one as soon as it reads DONE.
-        drop((firmware_file, backup_file));
-        drop(job);
         let done = result.unwrap_or_else(|e| {
             let _ = tx.send(format!("[ERROR] Sequence failed: {}", e));
             String::new()
         });
+        drop((firmware_file, backup_file));
+        // Free the job first: the page may start the next one as soon as it reads DONE.
+        state.last_run.lock().await.file = Some(done.clone());
+        drop(job);
         let _ = tx.send(format!("DONE:{}", done));
     });
 
     Ok(Json(json!({ "message": "Sequence started" })))
+}
+
+/// Everything a page needs to show the latest manual operation without the live log.
+async fn get_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let run = state.last_run.lock().await;
+    let results: Vec<DeviceResult> = state.results_store.lock().await.values().cloned().collect();
+    let targets = state.all_input_ips.lock().await.clone();
+    let active = !run.mode.is_empty() && run.file.is_none() && state.job.is_busy();
+    Json(json!({ "active": active, "mode": run.mode, "port": run.port, "file": run.file, "targets": targets, "results": results }))
+}
+
+#[derive(serde::Deserialize)]
+struct HistoryQuery {
+    #[serde(default)]
+    skip: usize,
+}
+
+async fn get_history(Query(query): Query<HistoryQuery>) -> Result<Json<crate::history::HistoryPage>, Response> {
+    let page = tokio::task::spawn_blocking(move || crate::history::list(&results_dir(), query.skip)).await;
+    page.map(Json).map_err(|_| error(500, "The history cannot be read."))
+}
+
+async fn get_past_result(Path(file): Path<String>) -> Result<Json<crate::history::Report>, Response> {
+    if crate::history::result_time(&file).is_none() {
+        return Err(error(400, "This is not a result file."));
+    }
+    let path = results_dir().join(&file);
+    if !path.exists() {
+        return Err(error(404, "This result file no longer exists."));
+    }
+    let report = tokio::task::spawn_blocking(move || crate::history::read_report(&path)).await;
+    report.map_err(|_| error(500, "The history cannot be read."))?.map(Json).map_err(|e| error(500, &e))
 }
 
 #[derive(serde::Deserialize)]
@@ -430,9 +483,9 @@ async fn stream_logs(
     State(state): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = state.tx_stream.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|msg| match msg {
-        Ok(line) => Some(Ok(Event::default().data(line))),
-        Err(_) => None,
+    let stream = BroadcastStream::new(rx).map(|msg| {
+        // Too many lines at once: the page asks for the results it missed.
+        Ok(Event::default().data(msg.unwrap_or_else(|_| "RESYNC".to_string())))
     });
 
     Sse::new(stream).keep_alive(KeepAlive::default())
@@ -444,7 +497,7 @@ async fn open_file(Path(filename): Path<String>) -> Result<Json<serde_json::Valu
     }
     let filepath = results_dir().join(&filename);
     if !filepath.exists() {
-        return Err(Response::builder().status(404).body("File not found".into()).unwrap());
+        return Err(error(404, "This result file no longer exists."));
     }
     match open::that(&filepath) {
         Ok(_) => Ok(Json(json!({ "message": "File opened" }))),
@@ -679,6 +732,9 @@ mod tests {
         assert_eq!(status("POST", "/api/trust-devices", &[HOST]).await, 401);
         assert_eq!(status("GET", "/api/schedules", &[HOST]).await, 401);
         assert_eq!(status("GET", "/api/templates", &[HOST]).await, 401);
+        assert_eq!(status("GET", "/api/status", &[HOST]).await, 401);
+        assert_eq!(status("GET", "/api/history", &[HOST]).await, 401);
+        assert_eq!(status("GET", "/api/history/..%5Cconfig%5Ctemplates.json", &[HOST, TOKEN]).await, 400);
         assert_eq!(status("GET", "/api/templates", &[HOST, ("x-session-token", "wrong")]).await, 401);
         assert_eq!(status("GET", "/api/templates?token=secret", &[HOST]).await, 401);
         assert_eq!(status("GET", "/api/stream", &[HOST]).await, 401);

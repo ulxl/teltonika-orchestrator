@@ -1,8 +1,10 @@
 pub mod config;
 pub mod excel;
+pub mod history;
 pub mod identity;
 pub mod job;
 pub mod schedule;
+pub mod secret;
 pub mod server;
 pub mod ssh;
 pub mod targets;

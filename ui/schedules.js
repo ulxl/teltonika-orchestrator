@@ -83,7 +83,7 @@ function renderSchedules() {
         if (s.id === runningScheduleId) {
             actions.append(scheduleButton('Stop', 'btn-danger', () => apiFetch('/api/stop', { method: 'POST' })));
         } else {
-            if (s.last_file) actions.append(scheduleButton('Report', 'btn-secondary', () => apiFetch(`/api/open/${encodeURIComponent(s.last_file)}`)));
+            if (s.last_file) actions.append(scheduleButton('Report', 'btn-secondary', () => openResultFile(s.last_file)));
             actions.append(
                 scheduleButton('Run Now', 'btn-secondary', () => postSchedule('/run', { id: s.id })),
                 scheduleButton('Edit', 'btn-secondary', () => fillScheduleForm(s)),

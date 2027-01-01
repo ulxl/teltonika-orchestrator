@@ -3,6 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::secret;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PasswordTemplate {
     pub name: String,
@@ -50,6 +52,9 @@ pub struct AppConfig {
     /// Forwarded ports of the devices behind one address, used by the bundle actions.
     #[serde(default = "default_bundle_ports")]
     pub bundle_ports: Vec<BundlePort>,
+    /// Number of Excel results to keep. Zero keeps all of them.
+    #[serde(default)]
+    pub keep_results: usize,
     /// Message about a repaired settings file. Shown once, never saved.
     #[serde(default)]
     pub notice: String,
@@ -97,6 +102,30 @@ fn default_bundle_ports() -> Vec<BundlePort> {
 }
 
 impl AppConfig {
+    fn saved_passwords(&mut self) -> impl Iterator<Item = &mut String> {
+        self.templates.iter_mut().flat_map(|t| &mut t.passwords).chain(&mut self.standard_passwords)
+    }
+
+    /// The form that is written to disk.
+    fn sealed(mut self) -> std::io::Result<Self> {
+        for password in self.saved_passwords() {
+            *password = secret::seal(password)?;
+        }
+        Ok(self)
+    }
+
+    /// The form that the app works with, and whether passwords of another Windows account were left out.
+    fn opened(mut self) -> (Self, bool) {
+        let mut locked = false;
+        let lists = self.templates.iter_mut().map(|t| &mut t.passwords).chain([&mut self.standard_passwords]);
+        for list in lists {
+            let readable: Vec<String> = list.iter().filter_map(|p| secret::open(p)).collect();
+            locked |= readable.len() != list.len();
+            *list = readable;
+        }
+        (self, locked)
+    }
+
     /// Refuses values that no action could use.
     pub fn check(&self) -> Result<(), String> {
         let mut ports = std::collections::HashSet::new();
@@ -136,6 +165,7 @@ impl Default for AppConfig {
             default_ap_port: 443,
             default_ssh_port: 22,
             bundle_ports: default_bundle_ports(),
+            keep_results: 0,
             notice: String::new(),
         }
     }
@@ -225,11 +255,32 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// Encrypts passwords that were saved by an older version or typed into the file by hand.
+fn seal_file(path: &Path) -> std::io::Result<()> {
+    let Ok(ConfigFile::Valid(mut cfg)) = read_config_file(path) else { return Ok(()) };
+    if cfg.saved_passwords().all(|p| secret::is_sealed(p)) {
+        return Ok(());
+    }
+    write_atomic(path, &serde_json::to_vec_pretty(&cfg.sealed()?)?)
+}
+
+const LOCKED_NOTICE: &str = "Some saved passwords were encrypted by another Windows account or computer, so they cannot be used here. Enter them again under Password Template > Manage.";
+
+fn open_with_notice(cfg: AppConfig, notice: String) -> (Option<AppConfig>, String) {
+    let (cfg, locked) = cfg.opened();
+    let notices = [notice.as_str(), if locked { LOCKED_NOTICE } else { "" }];
+    (Some(cfg), notices.into_iter().filter(|n| !n.is_empty()).collect::<Vec<_>>().join("\n\n"))
+}
+
 /// Reads the config of a workspace. A damaged file is kept aside and replaced by the last good backup.
 fn read_or_repair(ws: &Path) -> Result<(Option<AppConfig>, String), String> {
     let path = config_path(ws);
+    // A folder that cannot be written still has usable settings.
+    for file in [&path, &backup_path(ws)] {
+        let _ = seal_file(file);
+    }
     let problem = match read_config_file(&path)? {
-        ConfigFile::Valid(cfg) => return Ok((Some(*cfg), String::new())),
+        ConfigFile::Valid(cfg) => return Ok(open_with_notice(*cfg, String::new())),
         ConfigFile::Damaged => {
             let copy = keep_copy(&path, "damaged")
                 .and_then(|copy| fs::remove_file(&path).map(|_| copy))
@@ -242,7 +293,7 @@ fn read_or_repair(ws: &Path) -> Result<(Option<AppConfig>, String), String> {
         let content = fs::read(backup_path(ws)).map_err(|e| e.to_string())?;
         write_atomic(&path, &content).map_err(|e| format!("Cannot restore the settings backup: {}", e))?;
         let problem = if problem.is_empty() { "The settings file was missing." } else { &problem };
-        return Ok((Some(*cfg), format!("{} Your last backup was restored. Please check your templates.", problem)));
+        return Ok(open_with_notice(*cfg, format!("{} Your last backup was restored. Please check your templates.", problem)));
     }
     if !problem.is_empty() {
         return Ok((None, format!("{} No backup was found, so default settings are shown.", problem)));
@@ -255,6 +306,13 @@ pub fn is_indonesian() -> bool {
     let _guard = lock_config();
     let file = get_workspace_dir().map(|ws| read_config_file(&config_path(&ws)));
     matches!(file, Some(Ok(ConfigFile::Valid(cfg))) if cfg.language == "id")
+}
+
+/// Zero, which keeps everything, also when the settings cannot be read.
+pub fn keep_results() -> usize {
+    let _guard = lock_config();
+    let file = get_workspace_dir().map(|ws| read_config_file(&config_path(&ws)));
+    if let Some(Ok(ConfigFile::Valid(cfg))) = file { cfg.keep_results } else { 0 }
 }
 
 pub fn try_load_config() -> Result<AppConfig, String> {
@@ -276,6 +334,7 @@ pub fn try_load_config() -> Result<AppConfig, String> {
     let suggested = workspace.unwrap_or_else(default_workspace_dir);
     let mut cfg = AppConfig::default();
     if let Ok(ConfigFile::Valid(local)) = read_config_file(Path::new("config/templates.json")) {
+        let local = local.opened().0;
         cfg.templates = local.templates;
         cfg.active_template = local.active_template;
     }
@@ -332,13 +391,20 @@ fn write_config(ws: &Path, cfg: &AppConfig, same_workspace: bool) -> std::io::Re
     to_save.workspace_dir = ws.to_string_lossy().to_string();
     to_save.results_dir = ws.join("results").to_string_lossy().to_string();
     to_save.notice = String::new();
-    let content = serde_json::to_vec_pretty(&to_save)?;
+    let wanted = serde_json::to_value(&to_save)?;
+    let content = serde_json::to_vec_pretty(&to_save.sealed()?)?;
+    seal_file(&path)?;
 
     match read_config_file(&path).map_err(std::io::Error::other)? {
-        ConfigFile::Valid(_) => {
+        ConfigFile::Valid(saved) => {
             let old = fs::read(&path)?;
-            if old == content {
+            // Encrypting the same password twice gives different text, so the readable forms are compared.
+            let (saved, locked) = saved.opened();
+            if !locked && serde_json::to_value(&saved)? == wanted {
                 return Ok(());
+            }
+            if locked {
+                keep_copy(&path, "locked")?;
             }
             if !same_workspace {
                 keep_copy(&path, "replaced")?;
@@ -445,11 +511,55 @@ mod tests {
     }
 
     #[test]
+    fn passwords_are_encrypted_on_disk() {
+        let ws = get_appdata_dir().join("sealed");
+        let _ = fs::remove_dir_all(&ws);
+        fs::create_dir_all(ws.join("config")).unwrap();
+        let read = |path: &Path| fs::read_to_string(path).unwrap();
+        let mut cfg = with_template("Lab");
+        cfg.templates[0].passwords = vec!["rahasia-1".into(), "rahasia-2".into()];
+        cfg.standard_passwords = vec!["rahasia-3".into()];
+
+        // Files of older versions are encrypted when they are read, including the backup.
+        for path in [config_path(&ws), backup_path(&ws)] {
+            fs::write(path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+        }
+        let (loaded, notice) = read_or_repair(&ws).unwrap();
+        let loaded = loaded.unwrap();
+        assert_eq!((&loaded.templates[0].passwords, &loaded.standard_passwords, &*notice), (&cfg.templates[0].passwords, &cfg.standard_passwords, ""));
+        for path in [config_path(&ws), backup_path(&ws)] {
+            assert!(!read(&path).contains("rahasia"), "{}", path.display());
+        }
+
+        // Saving without a change must not replace the backup, saving a change must.
+        write_config(&ws, &cfg, true).unwrap();
+        let (file, backup) = (read(&config_path(&ws)), read(&backup_path(&ws)));
+        write_config(&ws, &cfg, true).unwrap();
+        assert_eq!((read(&config_path(&ws)), read(&backup_path(&ws))), (file.clone(), backup));
+        cfg.templates[0].passwords.push("rahasia-4".into());
+        write_config(&ws, &cfg, true).unwrap();
+        assert_eq!(read(&backup_path(&ws)), file);
+        assert_eq!(read_or_repair(&ws).unwrap().0.unwrap().templates[0].passwords, cfg.templates[0].passwords);
+
+        // Passwords of another account are left out with a notice, and the file is kept before it is replaced.
+        let mut foreign = cfg.clone().sealed().unwrap();
+        foreign.templates[0].passwords[0] = "encrypted:v1:AAAA".into();
+        fs::write(config_path(&ws), serde_json::to_vec(&foreign).unwrap()).unwrap();
+        let (loaded, notice) = read_or_repair(&ws).unwrap();
+        assert_eq!((loaded.as_ref().unwrap().templates[0].passwords.len(), &*notice), (2, LOCKED_NOTICE));
+        write_config(&ws, &loaded.unwrap(), true).unwrap();
+        assert_eq!(copies(&ws, "locked"), 1);
+        assert_eq!(read_or_repair(&ws).unwrap().1, "");
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
     fn older_settings_files_still_load() {
         let cfg: AppConfig = serde_json::from_str(r#"{"active_template":"Default","templates":[]}"#).unwrap();
         assert!(cfg.standard_passwords.is_empty(), "no password may be built in");
         assert_eq!(cfg.bundle_ports.iter().map(|b| b.port).collect::<Vec<_>>(), [6443, 8443, 9443]);
         assert_eq!(cfg.language, "en", "the app stays English until the user changes it");
+        assert_eq!(cfg.keep_results, 0, "nothing is deleted until the user asks for it");
         cfg.check().unwrap();
     }
 

@@ -228,7 +228,7 @@ async fn run(state: &AppState, schedule: Schedule, job: JobGuard) {
     let results = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
     let log = tokio::sync::broadcast::channel(16).0;
     let report = run_automation_sequence(params, job.keep_running.clone(), results.clone(), log).await;
-    let succeeded = results.lock().await.values().filter(|r| r.status == "Success").count();
+    let succeeded = results.lock().await.values().filter(|r| r.record.status == "Success").count();
     let stopped = if job.keep_running.load(std::sync::atomic::Ordering::SeqCst) { "" } else { "Stopped, " };
     let summary = format!("{}{} of {} succeeded", stopped, succeeded, total);
     match report {
