@@ -7,7 +7,7 @@
 
 A Windows desktop app that manages many Teltonika routers and access points (RUT, TRB and TAP series) at once. Enter a list of addresses, choose an action and run it on all of them.
 
-**Bahasa Indonesia:** Aplikasi Windows buat mengurus banyak router dan access point Teltonika sekaligus: cek password, backup, update firmware, dan ambil data dari satu tempat. Tampilannya bisa diganti ke bahasa Indonesia lewat **Settings > Language**.
+**Bahasa Indonesia:** Aplikasi Windows untuk mengelola banyak router dan access point Teltonika sekaligus: cek password, backup, update firmware, dan ambil data dari satu tempat. Tampilannya dapat diganti ke bahasa Indonesia melalui **Settings > Language**.
 
 ![Teltonika Orchestrator with sample data](docs/screenshot.png)
 
@@ -33,17 +33,20 @@ Later versions are installed from **Settings > Check for Updates**.
 - **RMS**: reconnect devices and export a CSV for bulk import.
 - **Bundles**: check several forwarded ports behind one address in a single run.
 - **Schedules**: run backups and checks at fixed times while the app is open.
-- **Reports**: every run is saved as an Excel file, with a live log while it works.
+- **Reports and history**: every run is saved as an Excel file and can be opened again from **History**. A live log shows the progress.
 - **English and Indonesian**, with a dark and a light theme.
 
 ## Security
 
 - The app remembers the certificate and SSH key of each device. If they change, no password is sent until you trust the new identity.
 - Updates are installed only with a valid signature for that exact version.
-- No passwords are built in. Your passwords and device lists stay on your computer and are sent only to your devices. Saved passwords are encrypted for your Windows account. Excel results can contain passwords as readable text, so keep the workspace folder private.
+- Firmware updates, restores and password changes ask for confirmation first.
+- No passwords are built in. Your passwords and device lists stay on your computer and are sent only to your devices.
+- Saved passwords are encrypted for your Windows account. Excel results can contain passwords as readable text, so keep the workspace folder private.
 
-## What's New in v1.9.0
+## What's New in v1.9
 
+- **Improved Indonesian** (v1.9.1): clearer wording in every menu, message and log. It is correct without being stiff, and technical terms that are better known in English stay in English.
 - **History**: open past results from the new History button, including Excel files of older versions, without leaving the app.
 - **Confirmation where it matters**: firmware updates, restores and password changes show the devices and file first. Checks and backups still start at once.
 - **Encrypted passwords**: saved passwords are encrypted for your Windows account. Existing ones are converted at the first start, and templates are edited as before.
@@ -71,7 +74,7 @@ The app is written to `target/release/teltonika-orchestrator.exe`. Run the check
 
 The default workspace is `%USERPROFILE%/Documents/teltonika-orchestrator`.
 
-- `config/templates.json`: settings and password templates
+- `config/templates.json`: settings and password templates, with encrypted passwords
 - `config/known_devices.json`: remembered certificates and SSH keys
 - `config/schedules.json`: schedules
 - `results/`: Excel reports and backups
@@ -91,11 +94,13 @@ Default ports are 443 for routers and access points, 22 for SSH, and 6443, 8443 
 ├── src/
 │   ├── config.rs          # Workspace and configuration lifecycle management
 │   ├── excel.rs           # Excel file writer
+│   ├── history.rs         # Lists, shows and cleans up past Excel results
 │   ├── identity.rs        # Known certificates and SSH keys of devices
 │   ├── job.rs             # Single-job control and temporary upload files
 │   ├── lib.rs             # Module definitions
 │   ├── main.rs            # Application entrypoint & Wry WebView2 window
 │   ├── schedule.rs        # Scheduled operations
+│   ├── secret.rs          # Encrypts saved passwords with Windows DPAPI
 │   ├── server.rs          # Axum HTTP routes, SSE streaming & API handlers
 │   ├── ssh.rs             # SSH commands and uploads with exit status checks
 │   ├── targets.rs         # Address, port and duplicate checks of the device list

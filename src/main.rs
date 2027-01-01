@@ -15,10 +15,10 @@ struct CloseConfirmed;
 fn close_question() -> (&'static str, &'static str) {
     if rust_app::config::is_indonesian() {
         (
-            "Masih ada operasi yang jalan",
-            "Kalau ditutup sekarang, operasinya ikut berhenti.\n\n\
-             Perangkat yang lagi di-update atau di-restore bisa berhenti di tengah jalan.\n\n\
-             Tetap mau ditutup?",
+            "Masih ada operasi yang berjalan",
+            "Menutup aplikasi sekarang akan menghentikan operasi tersebut.\n\n\
+             Perangkat yang sedang di-update atau di-restore dapat berhenti di tengah proses.\n\n\
+             Tetap tutup aplikasi?",
         )
     } else {
         (

@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.9.1
+
+- **Improved Indonesian**: clearer wording in every menu, message and log. It is correct without being stiff, and technical terms that are better known in English stay in English.
+
 ## v1.9.0
 
 - **History**: open past results from the new History button, including Excel files of older versions, without leaving the app.

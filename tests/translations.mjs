@@ -74,12 +74,12 @@ for (const file of [...files('src/', '.rs'), ...files('src/teltonika/', '.rs')].
 }
 
 // How the pieces work together.
-expect(page.t('No answer during login (timed out)'), 'Perangkat nggak menjawab pas login (kelamaan nunggu)');
-expect(page.t('restore command failed: exit code 1 bad file'), 'perintah restore gagal: kode error 1 bad file');
+expect(page.t('No answer during login (timed out)'), 'Perangkat tidak merespons saat login (timeout)');
+expect(page.t('restore command failed: exit code 1 bad file'), 'perintah restore gagal: exit code 1 bad file');
 expect(page.translateLog('[ERROR] 10.0.0.1:8443 Wrong Password.'), '[ERROR] 10.0.0.1:8443 Password salah.');
-expect(page.translateLog('[ERROR] router-1 Target port 443 unreachable. Skipping.'), '[ERROR] router-1 Port 443 nggak bisa dihubungi. Dilewati.');
-expect(page.translateLog('[INFO] Working on 10.0.0.1...'), '[INFO] Lagi proses 10.0.0.1...');
-expect(page.t('Updated 2 SSIDs, 1 already complete, 1 skipped (Guest: MAC filter is off)'), '2 SSID diupdate, 1 sudah lengkap, 1 dilewati (Guest: filter MAC mati)');
+expect(page.translateLog('[ERROR] router-1 Target port 443 unreachable. Skipping.'), '[ERROR] router-1 Port 443 tidak dapat dihubungi. Dilewati.');
+expect(page.translateLog('[INFO] Working on 10.0.0.1...'), '[INFO] Memproses 10.0.0.1...');
+expect(page.t('Updated 2 SSIDs, 1 already complete, 1 skipped (Guest: MAC filter is off)'), '2 SSID diperbarui, 1 sudah lengkap, 1 dilewati (Guest: filter MAC nonaktif)');
 expect(page.t('Delete the schedule "Success"?'), 'Hapus jadwal "Success"?');
 expect(page.t('Kantor Pusat 5G'), 'Kantor Pusat 5G');
 page.use('en');
