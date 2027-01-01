@@ -21,6 +21,9 @@ async function loadTemplates() {
                     localStorage.setItem('teltonika_results_dir', currentResultsDir);
                 } catch (_) {}
             }
+            if (data.language) {
+                changeLanguage(data.language, false);
+            }
             if (data.theme) {
                 changeDefaultTheme(data.theme, false);
             }
@@ -72,12 +75,12 @@ async function loadTemplates() {
                 const modal = document.getElementById('firstRunModal');
                 if (modal) modal.style.display = 'flex';
             }
-            if (data.notice) alert(data.notice);
+            if (data.notice) alert(t(data.notice));
         } else {
             throw new Error(await readError(res));
         }
     } catch (e) {
-        alert('Settings could not be loaded, so changes will not be saved. Restart the app to try again.\n\n' + e.message);
+        alert(t('Settings could not be loaded, so changes will not be saved. Restart the app to try again.\n\n' + e.message));
     }
 }
 
@@ -85,10 +88,10 @@ function renderTemplateSelect(activeName) {
     const sel = document.getElementById('passwordTemplateSelect');
     if (!sel) return;
     sel.innerHTML = '';
-    for (let t of currentTemplates) {
+    for (const template of currentTemplates) {
         const opt = document.createElement('option');
-        opt.value = t.name;
-        opt.innerText = t.name;
+        opt.value = template.name;
+        opt.innerText = template.name;
         sel.appendChild(opt);
     }
     if (activeName && currentTemplates.some(t => t.name === activeName)) {
@@ -118,7 +121,7 @@ function openTemplateModal() {
     const list = document.getElementById('templateList');
     if (!list) return;
     list.innerHTML = '';
-    for (let t of currentTemplates) {
+    for (const template of currentTemplates) {
         const item = document.createElement('div');
         item.className = 'template-item';
 
@@ -127,7 +130,7 @@ function openTemplateModal() {
 
         const nameSpan = document.createElement('span');
         nameSpan.className = 'template-item-name';
-        nameSpan.textContent = t.name;
+        nameSpan.textContent = template.name;
 
         info.appendChild(nameSpan);
 
@@ -139,14 +142,14 @@ function openTemplateModal() {
         const editBtn = document.createElement('button');
         editBtn.type = 'button';
         editBtn.className = 'btn btn-secondary btn-sm';
-        editBtn.textContent = 'Edit';
-        editBtn.onclick = () => editTemplate(t.name);
+        setText(editBtn, 'Edit');
+        editBtn.onclick = () => editTemplate(template.name);
 
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'btn btn-danger btn-sm';
-        delBtn.textContent = 'Delete';
-        delBtn.onclick = () => deleteTemplate(t.name);
+        setText(delBtn, 'Delete');
+        delBtn.onclick = () => deleteTemplate(template.name);
 
         actions.appendChild(editBtn);
         actions.appendChild(delBtn);
@@ -176,13 +179,13 @@ function closeTemplateModal() {
 }
 
 function editTemplate(name) {
-    const t = currentTemplates.find(item => item.name === name);
-    if (!t) return;
-    editingTemplateName = t.name;
-    document.getElementById('newTemplateName').value = t.name;
+    const template = currentTemplates.find(item => item.name === name);
+    if (!template) return;
+    editingTemplateName = template.name;
+    document.getElementById('newTemplateName').value = template.name;
     const pwInput = document.getElementById('newTemplatePasswords');
     if (pwInput) {
-        pwInput.value = t.passwords.join(', ');
+        pwInput.value = template.passwords.join(', ');
         pwInput.type = 'password';
         pwInput.focus();
     }
@@ -191,9 +194,9 @@ function editTemplate(name) {
         eyeBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
     }
     const title = document.getElementById('templateFormTitle');
-    if (title) title.textContent = `Edit Template: ${t.name}`;
+    if (title) setText(title, `Edit Template: ${template.name}`);
     const submitBtn = document.getElementById('templateSubmitBtn');
-    if (submitBtn) submitBtn.textContent = 'Save Changes';
+    if (submitBtn) setText(submitBtn, 'Save Changes');
     const cancelBtn = document.getElementById('cancelEditTemplateBtn');
     if (cancelBtn) cancelBtn.style.display = 'inline-block';
 }
@@ -212,9 +215,9 @@ function cancelTemplateEdit() {
         eyeBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
     }
     const title = document.getElementById('templateFormTitle');
-    if (title) title.textContent = 'Add New Template';
+    if (title) setText(title, 'Add New Template');
     const submitBtn = document.getElementById('templateSubmitBtn');
-    if (submitBtn) submitBtn.textContent = 'Add Template';
+    if (submitBtn) setText(submitBtn, 'Add Template');
     const cancelBtn = document.getElementById('cancelEditTemplateBtn');
     if (cancelBtn) cancelBtn.style.display = 'none';
 }
@@ -255,7 +258,7 @@ async function addNewTemplate() {
 }
 
 async function deleteTemplate(name) {
-    if (!confirm(`Are you sure you want to delete template "${name}"?`)) {
+    if (!confirm(t(`Are you sure you want to delete template "${name}"?`))) {
         return;
     }
     if (editingTemplateName === name) {

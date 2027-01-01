@@ -49,13 +49,13 @@ function toggleAutoScroll() {
     autoScrollEnabled = !autoScrollEnabled;
     const btn = document.getElementById('autoScrollToggleBtn');
     if (btn) {
-        btn.innerText = autoScrollEnabled ? 'Auto-scroll: ON' : 'Auto-scroll: OFF';
+        setText(btn, autoScrollEnabled ? 'Auto-scroll: ON' : 'Auto-scroll: OFF');
     }
 }
 
 function exportLogsToFile() {
     if (storedLogs.length === 0) {
-        alert('No logs to export.');
+        alert(t('No logs to export.'));
         return;
     }
     const text = storedLogs.map(l => `[${l.time}] ${l.msg}`).join('\n');
@@ -77,9 +77,11 @@ function clearLogs() {
     document.getElementById('logsContainer').innerHTML = '';
 }
 
-function appendConsoleLog(msg) {
+/** The level comes from the English source. Search and export use the text on screen. */
+function appendConsoleLog(source) {
     const time = new Date().toLocaleTimeString();
-    const rawLower = msg.toLowerCase();
+    const rawLower = source.toLowerCase();
+    const msg = translateLog(source);
     let level = 'info';
     if (rawLower.includes('[error]') || rawLower.includes('failed')) level = 'error';
     else if (rawLower.includes('[success]')) level = 'success';
@@ -114,7 +116,7 @@ function updateProgressLog(ip, msg) {
         line.setAttribute('data-text', msg.toLowerCase());
         container.appendChild(line);
     }
-    renderLogLine(line, time, msg);
+    renderLogLine(line, time, translateLog(msg));
     if (autoScrollEnabled) {
         container.scrollTop = container.scrollHeight;
     }

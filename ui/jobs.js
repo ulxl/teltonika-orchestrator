@@ -5,13 +5,13 @@ async function executeSequence(ipsToRun = null) {
     const list = isRetry ? { items: ipsToRun, invalid: [] } : readIpList();
     if (list.invalid.length > 0) {
         const shown = list.invalid.slice(0, 10).join('\n');
-        const more = list.invalid.length > 10 ? `\n...and ${list.invalid.length - 10} more` : '';
-        alert(`These entries are not a valid address. Correct or remove them first:\n\n${shown}${more}`);
+        const more = list.invalid.length > 10 ? t(`\n...and ${list.invalid.length - 10} more`) : '';
+        alert(t(`These entries are not a valid address. Correct or remove them first:\n\n${shown}${more}`));
         return;
     }
     const ips = list.items;
     if (ips.length === 0) {
-        alert('Please enter at least one IP address.');
+        alert(t('Please enter at least one IP address.'));
         return;
     }
 
@@ -19,27 +19,27 @@ async function executeSequence(ipsToRun = null) {
     if (action === 'standardize') {
         const target = document.getElementById('standardPasswordInput').value.split(',').map(p => p.trim()).filter(Boolean)[0];
         if (!target) {
-            alert('Please enter the new standard password first.');
+            alert(t('Please enter the new standard password first.'));
             return;
         }
-        if (PUBLISHED_PASSWORDS.includes(target) && !confirm('This password was the default of older app versions, so it is publicly known. Set it on the devices anyway?')) {
+        if (PUBLISHED_PASSWORDS.includes(target) && !confirm(t('This password was the default of older app versions, so it is publicly known. Set it on the devices anyway?'))) {
             return;
         }
     }
     const fileInput = document.getElementById('firmwareFileInput');
     if (action === 'update_firmware' && (!fileInput.files || !fileInput.files[0])) {
-        alert('Please select a firmware (.bin) file first.');
+        alert(t('Please select a firmware (.bin) file first.'));
         return;
     }
 
     const backupInput = document.getElementById('backupFileInput');
     if (action === 'restore_config' && (!backupInput.files || !backupInput.files[0])) {
-        alert('Please select a backup (.tar.gz) file first.');
+        alert(t('Please select a backup (.tar.gz) file first.'));
         return;
     }
 
     const enableMacFilter = action === 'add_mac' && document.getElementById('enableMacFilter').checked;
-    if (enableMacFilter && !confirm(`Turn on the MAC whitelist on ${ips.length} device(s)? Every Wi-Fi client that is not listed will be disconnected.`)) {
+    if (enableMacFilter && !confirm(t(`Turn on the MAC whitelist on ${ips.length} device(s)? Every Wi-Fi client that is not listed will be disconnected.`))) {
         return;
     }
 
@@ -75,7 +75,7 @@ async function executeSequence(ipsToRun = null) {
             const tr = candidateRows.find(r => r.getAttribute('data-status') === 'Failed') || candidateRows[0];
             if (tr) {
                 tr.setAttribute('data-status', 'Pending');
-                tr.children[2].innerHTML = '<span class="badge badge-pending">Retrying</span>';
+                setBadge(tr.children[2], 'badge-pending', 'Retrying');
             }
         });
         updateSummaryMetrics();
@@ -88,7 +88,7 @@ async function executeSequence(ipsToRun = null) {
     const stopBtn = document.getElementById('stopBtn');
     stopBtn.style.display = 'inline-flex';
     stopBtn.disabled = false;
-    stopBtn.innerText = 'Cancel Operation';
+    setText(stopBtn, 'Cancel Operation');
     document.getElementById('progressBox').style.display = 'block';
     document.getElementById('progressBar').style.width = '0%';
     document.getElementById('progressBar').style.background = 'var(--progress-active)';
@@ -126,13 +126,13 @@ async function executeSequence(ipsToRun = null) {
         if (!res.ok) {
             if (eventSource) eventSource.close();
             const errMsg = await readError(res);
-            alert(errMsg);
+            alert(t(errMsg));
             resetExecutionUI();
             setEngineStatus('Engine Ready', '');
             return;
         }
     } catch (e) {
-        alert('Request failed: ' + (e.message || e));
+        alert(t('Request failed: ' + (e.message || e)));
         resetExecutionUI();
         setEngineStatus('Engine Ready', '');
     }
@@ -146,6 +146,7 @@ function showCancellingState() {
     if (stopBtn) {
         stopBtn.disabled = true;
         stopBtn.innerHTML = '<span class="spinner-sm"></span> Trying to cancel...';
+        translateMarkup(stopBtn);
     }
     setEngineStatus('Cancelling...', 'cancelling');
 }
@@ -157,7 +158,7 @@ function hideCancellingState() {
     const stopBtn = document.getElementById('stopBtn');
     if (stopBtn) {
         stopBtn.disabled = false;
-        stopBtn.innerText = 'Cancel Operation';
+        setText(stopBtn, 'Cancel Operation');
     }
 }
 
@@ -245,19 +246,19 @@ function startLogStream() {
             const msg = data.replace('[UPDATE_STATUS]', '').trim();
             document.getElementById('btnCancelUpdate').style.display = 'none';
             const lbl = document.getElementById('updateProgressLabel');
-            if (lbl) lbl.innerText = msg;
+            if (lbl) setText(lbl, msg);
             return;
         } else if (data.startsWith('[UPDATE_SUCCESS]')) {
             const msg = data.replace('[UPDATE_SUCCESS]', '').trim();
             const lbl = document.getElementById('updateProgressLabel');
-            if (lbl) lbl.innerText = msg;
+            if (lbl) setText(lbl, msg);
             const banner = document.getElementById('updateBannerText');
-            if (banner) banner.innerText = msg;
+            if (banner) setText(banner, msg);
             return;
         } else if (data.startsWith('[UPDATE_ERROR]')) {
             const err = data.replace('[UPDATE_ERROR]', '').trim();
             setUpdateRunning(false);
-            alert('Update error: ' + err);
+            alert(t('Update error: ' + err));
             return;
         } else if (data.startsWith('[UPDATE_CANCELLED]')) {
             setUpdateRunning(false);
@@ -321,7 +322,7 @@ function finishExecution(filename) {
     if (wasCancelled) {
         document.querySelectorAll('#resultsBody tr[data-status="Pending"]').forEach(tr => {
             tr.setAttribute('data-status', 'Cancelled');
-            tr.children[2].innerHTML = '<span class="badge badge-pending">Cancelled</span>';
+            setBadge(tr.children[2], 'badge-pending', 'Cancelled');
         });
         setEngineStatus('Cancelled', '');
     } else {
@@ -349,7 +350,7 @@ function finishExecution(filename) {
     if (filename) {
         latestExcelFilename = filename;
         document.getElementById('openExcelBtn').style.display = 'inline-flex';
-        document.getElementById('exportStatusText').innerText = `Exported: ${filename}`;
+        setText(document.getElementById('exportStatusText'), `Exported: ${filename}`);
     }
 
     if (deviceInfo.size > 0) {
@@ -370,14 +371,14 @@ function changedDevices() {
 function showTrustButton() {
     const count = changedDevices().length;
     const btn = document.getElementById('trustDevicesBtn');
-    btn.innerText = `Trust New Identity (${count})`;
+    setText(btn, `Trust New Identity (${count})`);
     btn.style.display = count > 0 ? 'inline-flex' : 'none';
 }
 
 async function trustChangedDevices() {
     const targets = changedDevices();
-    const shown = targets.slice(0, 15).join('\n') + (targets.length > 15 ? `\n...and ${targets.length - 15} more` : '');
-    if (!confirm(`These devices show another certificate or SSH key than before:\n\n${shown}\n\nThis is normal after a replacement, reset or restore. Otherwise another machine may be answering at this address and could receive your passwords.\n\nTrust the new identity?`)) return;
+    const shown = targets.slice(0, 15).join('\n') + (targets.length > 15 ? t(`\n...and ${targets.length - 15} more`) : '');
+    if (!confirm(t(`These devices show another certificate or SSH key than before:\n\n${shown}\n\nThis is normal after a replacement, reset or restore. Otherwise another machine may be answering at this address and could receive your passwords.\n\nTrust the new identity?`))) return;
     try {
         const res = await apiFetch('/api/trust-devices', {
             method: 'POST',
@@ -387,9 +388,9 @@ async function trustChangedDevices() {
         if (!res.ok) throw new Error(await readError(res));
         document.querySelectorAll('#resultsBody tr[data-identity-changed]').forEach(tr => tr.removeAttribute('data-identity-changed'));
         showTrustButton();
-        alert('The new identity is trusted. Click "Retry Failed" to run the action on these devices again.');
+        alert(t('The new identity is trusted. Click "Retry Failed" to run the action on these devices again.'));
     } catch (e) {
-        alert('The new identity was not saved. ' + e.message);
+        alert(t('The new identity was not saved. ' + e.message));
     }
 }
 
@@ -444,7 +445,7 @@ async function executeRebootDevice() {
     const btn = document.getElementById('confirmRebootActionBtn');
     if (btn) {
         btn.disabled = true;
-        btn.textContent = 'Rebooting...';
+        setText(btn, 'Rebooting...');
     }
 
     try {
@@ -471,16 +472,16 @@ async function executeRebootDevice() {
         } catch (_) {}
 
         if (!res.ok) {
-            alert(errMsg);
+            alert(t(errMsg));
         } else {
-            alert(`Reboot command sent to ${ipToReboot}: ${errMsg}`);
+            alert(t(`Reboot command sent to ${ipToReboot}: ${errMsg}`));
         }
     } catch (e) {
-        alert('Reboot request error: ' + (e.message || e));
+        alert(t('Reboot request error: ' + (e.message || e)));
     } finally {
         if (btn) {
             btn.disabled = false;
-            btn.textContent = 'Reboot Device';
+            setText(btn, 'Reboot Device');
         }
         closeRebootConfirmModal();
     }
@@ -490,7 +491,7 @@ function retrySingleDevice(ip, clickedEl) {
     if (!ip) return;
     const runBtn = document.getElementById('runBtn');
     if (runBtn && runBtn.style.display === 'none') {
-        alert('An operation is already running. Please wait or cancel it before retrying a device.');
+        alert(t('An operation is already running. Please wait or cancel it before retrying a device.'));
         return;
     }
     if (clickedEl) {

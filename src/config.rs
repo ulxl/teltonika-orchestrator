@@ -28,6 +28,9 @@ pub struct AppConfig {
     pub workspace_dir: String,
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Display language of the page: "en" or "id".
+    #[serde(default = "default_language")]
+    pub language: String,
     #[serde(default = "default_font_size")]
     pub font_size: String,
     #[serde(default = "default_font_family")]
@@ -63,6 +66,10 @@ fn default_results_dir() -> String {
 
 fn default_theme() -> String {
     "system".to_string()
+}
+
+fn default_language() -> String {
+    "en".to_string()
 }
 
 fn default_font_size() -> String {
@@ -119,6 +126,7 @@ impl Default for AppConfig {
             results_dir: "results".to_string(),
             workspace_dir: String::new(),
             theme: "system".to_string(),
+            language: default_language(),
             font_size: "normal".to_string(),
             font_family: "geist".to_string(),
             default_workers: 5,
@@ -133,10 +141,11 @@ impl Default for AppConfig {
     }
 }
 
-/// Tests use their own folder, so they never touch the settings of the installed app.
+/// Each test thread uses its own folder, so tests never touch the settings of the installed app or of each other.
 #[cfg(test)]
 pub fn get_appdata_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("teltonika_test_appdata_{}", std::process::id()))
+    let thread = format!("{:?}", std::thread::current().id()).replace(|c: char| !c.is_ascii_digit(), "");
+    std::env::temp_dir().join(format!("teltonika_test_appdata_{}_{}", std::process::id(), thread))
 }
 
 #[cfg(not(test))]
@@ -239,6 +248,13 @@ fn read_or_repair(ws: &Path) -> Result<(Option<AppConfig>, String), String> {
         return Ok((None, format!("{} No backup was found, so default settings are shown.", problem)));
     }
     Ok((None, String::new()))
+}
+
+/// For the native dialogs. Only looks, so a damaged file is still repaired and reported by the page.
+pub fn is_indonesian() -> bool {
+    let _guard = lock_config();
+    let file = get_workspace_dir().map(|ws| read_config_file(&config_path(&ws)));
+    matches!(file, Some(Ok(ConfigFile::Valid(cfg))) if cfg.language == "id")
 }
 
 pub fn try_load_config() -> Result<AppConfig, String> {
@@ -433,6 +449,7 @@ mod tests {
         let cfg: AppConfig = serde_json::from_str(r#"{"active_template":"Default","templates":[]}"#).unwrap();
         assert!(cfg.standard_passwords.is_empty(), "no password may be built in");
         assert_eq!(cfg.bundle_ports.iter().map(|b| b.port).collect::<Vec<_>>(), [6443, 8443, 9443]);
+        assert_eq!(cfg.language, "en", "the app stays English until the user changes it");
         cfg.check().unwrap();
     }
 

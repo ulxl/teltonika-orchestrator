@@ -28,7 +28,7 @@ async function refreshSchedules() {
         runningScheduleId = data.running;
         if (runningScheduleId) {
             const current = schedules.find(s => s.id === runningScheduleId);
-            setEngineStatus(`Scheduled: ${current ? current.name : 'running'}`, 'running');
+            setEngineStatus(`Scheduled: ${current ? current.name : t('running')}`, 'running');
         } else if (wasRunning && field('runBtn').style.display !== 'none') {
             setEngineStatus('Engine Ready', '');
         }
@@ -38,7 +38,7 @@ async function refreshSchedules() {
         shownSchedules = latest;
     } catch (e) {
         shownSchedules = '';
-        field('scheduleList').textContent = e.message;
+        setText(field('scheduleList'), e.message);
     }
 }
 
@@ -46,13 +46,13 @@ function scheduleButton(text, style, action) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `btn ${style} btn-sm`;
-    btn.textContent = text;
+    setText(btn, text);
     btn.onclick = async () => {
         try {
             await action();
             await refreshSchedules();
         } catch (e) {
-            alert(e.message);
+            alert(t(e.message));
         }
     };
     return btn;
@@ -61,7 +61,7 @@ function scheduleButton(text, style, action) {
 function renderSchedules() {
     const list = field('scheduleList');
     list.innerHTML = '';
-    if (schedules.length === 0) list.textContent = 'No schedules yet.';
+    if (schedules.length === 0) setText(list, 'No schedules yet.');
     for (const s of schedules) {
         const item = document.createElement('div');
         item.className = 'template-item';
@@ -69,13 +69,13 @@ function renderSchedules() {
         info.className = 'template-item-info schedule-info';
         const name = document.createElement('span');
         name.className = 'template-item-name';
-        name.textContent = s.enabled ? s.name : `${s.name} (off)`;
+        name.textContent = s.enabled ? s.name : `${s.name} ${t('(off)')}`;
         const when = document.createElement('span');
         const action = field('scheduleAction').querySelector(`option[value="${s.action}"]`);
-        const days = s.days.length === 7 ? 'Every day' : s.days.map(d => DAY_NAMES[d]).join(', ');
-        when.textContent = `${action ? action.textContent : s.action} - ${days} at ${s.time}`;
+        const days = s.days.length === 7 ? t('Every day') : s.days.map(d => t(DAY_NAMES[d])).join(', ');
+        when.textContent = `${action ? action.textContent : s.action} - ${days} ${t('at')} ${s.time}`;
         const last = document.createElement('span');
-        last.textContent = s.id === runningScheduleId ? 'Running now...' : (s.last_run ? `${s.last_run}: ${s.last_result}` : 'Has not run yet');
+        last.textContent = s.id === runningScheduleId ? t('Running now...') : (s.last_run ? `${s.last_run}: ${t(s.last_result)}` : t('Has not run yet'));
         info.append(name, when, last);
 
         const actions = document.createElement('div');
@@ -88,7 +88,7 @@ function renderSchedules() {
                 scheduleButton('Run Now', 'btn-secondary', () => postSchedule('/run', { id: s.id })),
                 scheduleButton('Edit', 'btn-secondary', () => fillScheduleForm(s)),
                 scheduleButton('Delete', 'btn-danger', async () => {
-                    if (!confirm(`Delete the schedule "${s.name}"?`)) return;
+                    if (!confirm(t(`Delete the schedule "${s.name}"?`))) return;
                     await postSchedule('/delete', { id: s.id });
                     if (editingScheduleId === s.id) fillScheduleForm();
                 })
@@ -102,13 +102,13 @@ function renderSchedules() {
 /** Without a schedule, the form starts with the devices and login of the main page. */
 function fillScheduleForm(s = null) {
     editingScheduleId = s ? s.id : '';
-    field('scheduleFormTitle').textContent = s ? `Edit "${s.name}"` : 'Add New Schedule';
-    field('scheduleSubmitBtn').textContent = s ? 'Save Changes' : 'Add Schedule';
+    setText(field('scheduleFormTitle'), s ? `Edit "${s.name}"` : 'Add New Schedule');
+    setText(field('scheduleSubmitBtn'), s ? 'Save Changes' : 'Add Schedule');
     field('cancelEditScheduleBtn').style.display = s ? 'inline-flex' : 'none';
 
     const template = field('scheduleTemplate');
     template.innerHTML = '';
-    const names = currentTemplates.map(t => t.name);
+    const names = currentTemplates.map(template => template.name);
     if (s && !names.includes(s.template)) names.push(s.template);
     for (const name of names) template.append(new Option(name, name));
 
@@ -149,7 +149,7 @@ async function saveSchedule() {
         fillScheduleForm();
         await refreshSchedules();
     } catch (e) {
-        alert('The schedule was not saved. ' + e.message);
+        alert(t('The schedule was not saved. ' + e.message));
     }
 }
 

@@ -44,15 +44,15 @@ function readIpList() {
 
 function updateIpStats() {
     const { items, duplicates, invalid } = readIpList();
-    const parts = [`${items.length} valid`];
-    if (duplicates.length) parts.push(`${duplicates.length} duplicate`);
-    if (invalid.length) parts.push(`${invalid.length} invalid`);
+    const parts = [t(`${items.length} valid`)];
+    if (duplicates.length) parts.push(t(`${duplicates.length} duplicate`));
+    if (invalid.length) parts.push(t(`${invalid.length} invalid`));
     const counter = document.getElementById('ipCounter');
     counter.innerText = parts.join(', ');
     counter.classList.toggle('has-invalid', invalid.length > 0);
     counter.title = [
-        invalid.length ? `Not an address: ${invalid.slice(0, 10).join(', ')}` : '',
-        duplicates.length ? `Runs once: ${duplicates.slice(0, 10).join(', ')}` : ''
+        invalid.length ? t(`Not an address: ${invalid.slice(0, 10).join(', ')}`) : '',
+        duplicates.length ? t(`Runs once: ${duplicates.slice(0, 10).join(', ')}`) : ''
     ].filter(Boolean).join('\n');
 }
 

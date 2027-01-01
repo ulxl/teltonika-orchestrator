@@ -141,8 +141,10 @@ async fn serve_index() -> Response {
 }
 
 /// Style sheet and scripts of the page.
-const ASSETS: [(&str, &str); 10] = [
+const ASSETS: [(&str, &str); 12] = [
     ("styles.css", include_str!("../ui/styles.css")),
+    ("lang-id.js", include_str!("../ui/lang-id.js")),
+    ("i18n.js", include_str!("../ui/i18n.js")),
     ("core.js", include_str!("../ui/core.js")),
     ("settings.js", include_str!("../ui/settings.js")),
     ("templates.js", include_str!("../ui/templates.js")),
@@ -492,7 +494,7 @@ async fn complete_setup(Json(payload): Json<SetupPayload>) -> Result<Json<serde_
 async fn browse_folder() -> Json<serde_json::Value> {
     let selected = tokio::task::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .set_title("Select Workspace Folder")
+            .set_title(if crate::config::is_indonesian() { "Pilih Folder Workspace" } else { "Select Workspace Folder" })
             .pick_folder()
             .map(|p| p.to_string_lossy().to_string())
     })

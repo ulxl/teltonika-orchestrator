@@ -46,7 +46,7 @@ async function checkForAppUpdate(silent = false) {
 
     if (btn) {
         btn.disabled = true;
-        btn.innerText = 'Checking...';
+        setText(btn, 'Checking...');
     }
 
     try {
@@ -61,7 +61,7 @@ async function checkForAppUpdate(silent = false) {
                 }
                 if (bannerText) {
                     bannerText.style.color = '#ef4444';
-                    bannerText.innerText = reason;
+                    setText(bannerText, reason);
                 }
                 if (installBtn) installBtn.style.display = 'none';
                 if (notesText) notesText.innerText = '';
@@ -78,15 +78,15 @@ async function checkForAppUpdate(silent = false) {
             }
             if (bannerText) {
                 bannerText.style.color = 'var(--accent-primary)';
-                bannerText.innerText = 'Update Available: ' + data.latest_version;
+                setText(bannerText, 'Update Available: ' + data.latest_version);
             }
             if (notesText) {
-                renderReleaseNotes(notesText, data.release_notes || 'No release notes provided.');
+                renderReleaseNotes(notesText, data.release_notes || t('No release notes provided.'));
             }
             if (installBtn) {
                 installBtn.style.display = 'inline-block';
                 installBtn.disabled = false;
-                installBtn.innerText = 'Update to ' + data.latest_version;
+                setText(installBtn, 'Update to ' + data.latest_version);
             }
         } else {
             if (!silent) {
@@ -97,7 +97,7 @@ async function checkForAppUpdate(silent = false) {
                 }
                 if (bannerText) {
                     bannerText.style.color = '#16a34a';
-                    bannerText.innerText = 'You are on the latest version (' + data.current_version + ')';
+                    setText(bannerText, 'You are on the latest version (' + data.current_version + ')');
                 }
                 if (installBtn) installBtn.style.display = 'none';
                 if (notesText) notesText.innerText = '';
@@ -117,7 +117,7 @@ async function checkForAppUpdate(silent = false) {
             }
             if (bannerText) {
                 bannerText.style.color = '#ef4444';
-                bannerText.innerText = 'Error checking for updates: ' + e.message;
+                setText(bannerText, 'Error checking for updates: ' + e.message);
             }
             if (installBtn) installBtn.style.display = 'none';
             if (notesText) notesText.innerText = '';
@@ -130,7 +130,7 @@ async function checkForAppUpdate(silent = false) {
     } finally {
         if (btn) {
             btn.disabled = false;
-            btn.innerText = 'Check for Updates';
+            setText(btn, 'Check for Updates');
         }
     }
 }
@@ -142,8 +142,8 @@ function setUpdateRunning(running) {
     const cancelBtn = document.getElementById('btnCancelUpdate');
     cancelBtn.style.display = running ? 'inline-block' : 'none';
     cancelBtn.disabled = false;
-    cancelBtn.innerText = 'Cancel';
-    document.getElementById('updateProgressLabel').innerText = 'Downloading...';
+    setText(cancelBtn, 'Cancel');
+    setText(document.getElementById('updateProgressLabel'), 'Downloading...');
     document.getElementById('updateProgressPercent').innerText = '0%';
     document.getElementById('updateProgressBar').style.width = '0%';
 }
@@ -159,14 +159,14 @@ async function installAppUpdate() {
         }
     } catch (e) {
         setUpdateRunning(false);
-        alert('Update not started: ' + e.message);
+        alert(t('Update not started: ' + e.message));
     }
 }
 
 async function cancelAppUpdate() {
     const cancelBtn = document.getElementById('btnCancelUpdate');
     cancelBtn.disabled = true;
-    cancelBtn.innerText = 'Cancelling...';
+    setText(cancelBtn, 'Cancelling...');
     // The stream reports the result. A refusal means the installation has already begun.
     await apiFetch('/api/cancel-update', { method: 'POST' }).catch(() => {});
 }

@@ -54,9 +54,18 @@ Teltonika Orchestrator combines the raw performance, concurrency, and memory saf
 - **Credential & Template Manager**: Store and edit password templates with masked credentials, visibility toggles, delete confirmation prompts, and unified button layouts.
 - **Clean Workspace Architecture**: Default setup wizard storing configuration, results, logs, and backups inside `Documents/teltonika-orchestrator`.
 - **Streamlined Dialog Modals**: Uniform dialog footers with consolidated actions and no redundant close buttons.
+- **English & Indonesian**: Choose the display language in Settings.
 - **Dark & Light Mode**: Automatic system preference detection with manual toggle.
 - **Real-Time Terminal Console**: Live JSON-backed SSE streaming event logs with automatic password masking, tag filtering (All, Info, Success, Error), and full-text search.
 - **Interactive Data Table**: Drag-to-resize columns, status pill badges, and one-click clipboard copying.
+
+---
+
+## What's New in v1.8.0
+
+- **Bahasa Indonesia**: the whole app is now available in everyday Indonesian, including messages, logs and failure reasons. English stays the default.
+- **Switch any time**: choose the language under Settings > Language. Finished results change too, and the choice is kept after a restart.
+- **Same files**: Excel reports and the RMS export stay in English, so existing files and imports keep working.
 
 ---
 

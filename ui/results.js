@@ -4,7 +4,7 @@ function copyMac(btn, macText) {
     if (!macText || macText === '-' || macText === 'None') return;
     navigator.clipboard.writeText(macText).then(() => {
         const orig = btn.innerText;
-        btn.innerText = 'Copied!';
+        btn.innerText = t('Copied!');
         btn.style.background = 'var(--badge-success-bg)';
         btn.style.color = 'var(--badge-success-text)';
         setTimeout(() => {
@@ -23,7 +23,7 @@ function initCopyListener() {
         if (!text || text === '-' || text === 'N/A') return;
         navigator.clipboard.writeText(text).then(() => {
             const original = td.innerText;
-            td.innerText = 'Copied!';
+            td.innerText = t('Copied!');
             td.style.color = 'var(--success)';
             setTimeout(() => {
                 td.innerText = original;
@@ -48,7 +48,7 @@ function copySsids(btn, ...pairs) {
     const fullText = lines.join('\n');
     navigator.clipboard.writeText(fullText).then(() => {
         const orig = btn.innerText;
-        btn.innerText = 'Copied!';
+        btn.innerText = t('Copied!');
         btn.style.background = 'var(--success)';
         btn.style.color = '#000';
         setTimeout(() => {
@@ -121,10 +121,11 @@ function prepareTableRows(ips) {
         tr.innerHTML = `
             <td style="color: var(--text-secondary);">${idx + 1}</td>
             <td class="copyable"></td>
-            <td><span class="badge badge-pending">Pending</span></td>
+            <td></td>
             ${dashes}
         `;
         tr.children[1].textContent = item;
+        setBadge(tr.children[2], 'badge-pending', 'Pending');
         frag.appendChild(tr);
     });
     tbody.appendChild(frag);
@@ -210,7 +211,7 @@ function applyResultPayload(raw) {
                 if (isSuccess) {
                     setLines(tdSsid, ssidLines.length > 0 ? ssidLines : ['-']);
                 } else {
-                    tdSsid.innerText = details[0] || 'Failed';
+                    setText(tdSsid, details[0] || 'Failed');
                 }
                 tr.appendChild(tdSsid);
 
@@ -220,7 +221,7 @@ function applyResultPayload(raw) {
                 if (isSuccess && details[0] && details[0] !== '-' && details[0] !== 'None') {
                     const btnMac = document.createElement('button');
                     btnMac.className = 'btn btn-secondary btn-sm';
-                    btnMac.innerText = 'Copy MAC';
+                    setText(btnMac, 'Copy MAC');
                     btnMac.onclick = function() {
                         copyMac(this, details[0]);
                     };
@@ -229,7 +230,7 @@ function applyResultPayload(raw) {
                 if (isSuccess && ssidPairs.length > 0) {
                     const btn = document.createElement('button');
                     btn.className = 'btn btn-secondary btn-sm';
-                    btn.innerText = 'Copy SSID';
+                    setText(btn, 'Copy SSID');
                     btn.onclick = function() {
                         copySsids(this, ...ssidPairs);
                     };
@@ -247,14 +248,14 @@ function applyResultPayload(raw) {
 
                 const tdDetail = document.createElement('td');
                 tdDetail.className = 'copyable';
-                tdDetail.innerText = isSuccess ? (details[1] || 'Added') : (details[0] || 'Failed');
+                setText(tdDetail, isSuccess ? (details[1] || 'Added') : (details[0] || 'Failed'));
                 tr.appendChild(tdDetail);
 
                 const tdAction = document.createElement('td');
                 if (isSuccess && details[0] && details[0] !== '-' && details[0] !== 'None') {
                     const btnMac = document.createElement('button');
                     btnMac.className = 'btn btn-secondary btn-sm';
-                    btnMac.innerText = 'Copy MAC';
+                    setText(btnMac, 'Copy MAC');
                     btnMac.onclick = function() {
                         copyMac(this, details[0]);
                     };
@@ -266,7 +267,8 @@ function applyResultPayload(raw) {
             } else if (action === 'extract_data') {
                 const tdFw = document.createElement('td');
                 tdFw.className = 'copyable';
-                tdFw.innerText = isSuccess ? (details[0] || '-') : (details[0] || 'Failed');
+                if (isSuccess) tdFw.innerText = details[0] || '-';
+                else setText(tdFw, details[0] || 'Failed');
                 tr.appendChild(tdFw);
 
                 const tdSn = document.createElement('td');
@@ -332,7 +334,7 @@ function applyResultPayload(raw) {
                 btnRetry.style.padding = '3px 8px';
                 btnRetry.style.fontSize = '11px';
                 btnRetry.style.lineHeight = '1';
-                btnRetry.title = 'Retry extraction for ' + ip;
+                setAttr(btnRetry, 'title', 'Retry extraction for ' + ip);
                 btnRetry.innerHTML = '<svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 3px;"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>Retry';
                 btnRetry.onclick = function() {
                     retrySingleDevice(ip, this);
@@ -344,12 +346,14 @@ function applyResultPayload(raw) {
                 btnReboot.style.padding = '3px 8px';
                 btnReboot.style.fontSize = '11px';
                 btnReboot.style.lineHeight = '1';
-                btnReboot.title = 'Reboot device ' + ip;
+                setAttr(btnReboot, 'title', 'Reboot device ' + ip);
                 btnReboot.innerHTML = '<svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 3px;"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>Reboot';
                 btnReboot.onclick = function() {
                     promptRebootDevice(ip, this);
                 };
 
+                translateMarkup(btnRetry);
+                translateMarkup(btnReboot);
                 btnGroup.appendChild(btnRetry);
                 btnGroup.appendChild(btnReboot);
                 tdAction.appendChild(btnGroup);
@@ -386,7 +390,7 @@ function applyResultPayload(raw) {
                 if (isSuccess) {
                     setLines(tdSsid, ssidLines.length > 0 ? ssidLines : ['-']);
                 } else {
-                    tdSsid.innerText = details[0] || 'Failed';
+                    setText(tdSsid, details[0] || 'Failed');
                 }
                 tr.appendChild(tdSsid);
 
@@ -394,7 +398,7 @@ function applyResultPayload(raw) {
                 if (isSuccess && ssidPairs.length > 0) {
                     const btn = document.createElement('button');
                     btn.className = 'btn btn-secondary btn-sm';
-                    btn.innerText = 'Copy SSID';
+                    setText(btn, 'Copy SSID');
                     btn.onclick = function() {
                         copySsids(this, ...ssidPairs);
                     };
@@ -416,12 +420,14 @@ function applyResultPayload(raw) {
 
                 const tdPwd = document.createElement('td');
                 tdPwd.className = 'copyable';
-                tdPwd.innerText = isSuccess ? (details[2] || '-') : (details[0] || 'Failed');
+                if (isSuccess) tdPwd.innerText = details[2] || '-';
+                else setText(tdPwd, details[0] || 'Failed');
                 tr.appendChild(tdPwd);
             } else if (action === 'standardize') {
                 const tdOld = document.createElement('td');
                 tdOld.className = 'copyable';
-                tdOld.innerText = details[0] || '-';
+                if (details.length > 1) tdOld.innerText = details[0] || '-';
+                else setText(tdOld, details[0] || '-');
                 tr.appendChild(tdOld);
 
                 const tdNew = document.createElement('td');
@@ -431,17 +437,19 @@ function applyResultPayload(raw) {
 
                 const tdDetail = document.createElement('td');
                 tdDetail.className = 'copyable';
-                tdDetail.innerText = isSuccess ? (details[2] || 'Standardized successfully') : (details[2] || details[0] || 'Failed');
+                setText(tdDetail, isSuccess ? (details[2] || 'Standardized successfully') : (details[2] || details[0] || 'Failed'));
                 tr.appendChild(tdDetail);
             } else if (action === 'update_firmware') {
                 const tdPwd = document.createElement('td');
                 tdPwd.className = 'copyable';
-                tdPwd.innerText = details[0] || '-';
+                // A single detail is a message, not a password.
+                if (details.length > 1) tdPwd.innerText = details[0] || '-';
+                else setText(tdPwd, details[0] || '-');
                 tr.appendChild(tdPwd);
 
                 const tdDetail = document.createElement('td');
                 tdDetail.className = 'copyable';
-                tdDetail.innerText = isSuccess ? (details[1] || 'Updated') : (details[1] || details[0] || 'Failed');
+                setText(tdDetail, isSuccess ? (details[1] || 'Updated') : (details[1] || details[0] || 'Failed'));
                 tr.appendChild(tdDetail);
             } else if (action === 'backup_config') {
                 const tdFile = document.createElement('td');
@@ -456,7 +464,7 @@ function applyResultPayload(raw) {
 
                 const tdSize = document.createElement('td');
                 tdSize.className = 'copyable';
-                tdSize.innerText = isSuccess ? (details[2] || '-') : (details[2] || details[0] || 'Failed');
+                setText(tdSize, isSuccess ? (details[2] || '-') : (details[2] || details[0] || 'Failed'));
                 tr.appendChild(tdSize);
             } else if (action === 'verify') {
                 const tdPwd = document.createElement('td');
@@ -466,21 +474,21 @@ function applyResultPayload(raw) {
 
                 const tdDetail = document.createElement('td');
                 tdDetail.className = 'copyable';
-                tdDetail.innerText = isSuccess ? 'Verified successfully' : (details[0] || 'Failed');
+                setText(tdDetail, isSuccess ? 'Verified successfully' : (details[0] || 'Failed'));
                 tr.appendChild(tdDetail);
             } else {
                 const tdDetail = document.createElement('td');
                 tdDetail.className = 'copyable';
-                tdDetail.innerText = details[0] || (isSuccess ? 'Success' : 'Failed');
+                setText(tdDetail, details[0] || (isSuccess ? 'Success' : 'Failed'));
                 tr.appendChild(tdDetail);
             }
         }
         const reason = isSuccess ? '' : (details[details.length - 1] || 'Failed');
-        tr.children[2].title = reason;
+        setAttr(tr.children[2], 'title', reason);
         tr.toggleAttribute('data-identity-changed', reason.includes('Device identity changed'));
         // Some actions have no column for messages, so the cause goes into the first one, as in the Excel file.
-        if (reason && tr.children[3] && ![...tr.children].slice(3).some(td => td.innerText.includes(reason))) {
-            tr.children[3].innerText = reason;
+        if (reason && tr.children[3] && ![...tr.children].slice(3).some(td => td.textContent.includes(t(reason)))) {
+            setText(tr.children[3], reason);
         }
         if (activeFilter === 'success') {
             tr.style.display = isSuccess ? '' : 'none';
@@ -521,7 +529,7 @@ function formatRmsDeviceName(rawIp, rowPort) {
 function exportRmsCsv() {
     const rows = document.querySelectorAll('#resultsBody tr[data-ip]');
     if (rows.length === 0) {
-        alert('No device results available to export.');
+        alert(t('No device results available to export.'));
         return;
     }
     const csvLines = ['mac,serial,name,password_confirmation'];
@@ -537,7 +545,7 @@ function exportRmsCsv() {
     });
 
     if (count === 0) {
-        alert('No devices with Serial Number or MAC Address found in results to export for RMS.');
+        alert(t('No devices with Serial Number or MAC Address found in results to export for RMS.'));
         return;
     }
 

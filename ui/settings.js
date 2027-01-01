@@ -52,6 +52,8 @@ function updateThemeButton(isDark) {
 function initSettings() {
     initTheme();
     try {
+        changeLanguage(localStorage.getItem('teltonika_language') || 'en', false);
+
         const savedFontFamily = localStorage.getItem('teltonika_font_family') || 'geist';
         changeFontFamily(savedFontFamily, false);
         const ffSelect = document.getElementById('settingsFontFamilySelect');
@@ -168,6 +170,19 @@ function changeDefaultTheme(mode, persist = true) {
     }
 }
 
+function changeLanguage(language, persist = true) {
+    setLanguage(language);
+    document.getElementById('settingsLanguageSelect').value = currentLanguage;
+    try {
+        localStorage.setItem('teltonika_language', currentLanguage);
+    } catch (_) {}
+    updateIpStats();
+    renderSchedules();
+    if (persist) {
+        saveCurrentConfig();
+    }
+}
+
 function changeFontFamily(familyKey, persist = true) {
     document.body.classList.remove('font-family-geist', 'font-family-inter', 'font-family-jakarta', 'font-family-system');
     document.body.classList.add(`font-family-${familyKey}`);
@@ -276,15 +291,15 @@ function parseBundlePorts(text) {
 function showBundlePorts() {
     document.getElementById('settingsBundlePorts').value = formatBundlePorts(bundlePorts);
     const list = bundlePorts.map(b => b.port).join(', ');
-    document.querySelector('#action option[value="reconnect_rms_bundle"]').textContent = `Reconnect RMS (Bundle: ${list})`;
-    document.querySelector('#action option[value="bundle_check"]').textContent = `Check Info (Bundle: ${list})`;
+    setText(document.querySelector('#action option[value="reconnect_rms_bundle"]'), `Reconnect RMS (Bundle: ${list})`);
+    setText(document.querySelector('#action option[value="bundle_check"]'), `Check Info (Bundle: ${list})`);
 }
 
 function changeBundlePorts(input) {
     try {
         bundlePorts = parseBundlePorts(input.value);
     } catch (e) {
-        alert('Bundle ports were not changed. ' + e.message);
+        alert(t('Bundle ports were not changed. ' + e.message));
         showBundlePorts();
         return;
     }
@@ -340,6 +355,7 @@ async function saveCurrentConfig() {
                 standard_passwords: currentStandardPasswords,
                 workspace_dir: wsDir,
                 theme: theme,
+                language: currentLanguage,
                 font_family: fontFamily,
                 font_size: fontSize,
                 default_workers: workers,
@@ -352,7 +368,7 @@ async function saveCurrentConfig() {
         if (!res.ok) throw new Error(await readError(res));
         return true;
     } catch (e) {
-        alert('Settings were not saved. ' + e.message);
+        alert(t('Settings were not saved. ' + e.message));
         return false;
     }
 }
@@ -423,7 +439,7 @@ async function browseFolderFor(targetInputId) {
 async function submitFirstRunSetup() {
     const wsDir = document.getElementById('firstRunWorkspaceDir').value.trim();
     if (!wsDir) {
-        alert('Please specify a Workspace folder.');
+        alert(t('Please specify a Workspace folder.'));
         return;
     }
     try {
@@ -437,9 +453,9 @@ async function submitFirstRunSetup() {
             await loadTemplates();
             if (currentTemplates.every(t => t.passwords.length === 0)) openTemplateModal();
         } else {
-            alert('Setup failed. ' + await readError(res));
+            alert(t('Setup failed. ' + await readError(res)));
         }
     } catch (e) {
-        alert('Error connecting to engine: ' + e);
+        alert(t('Error connecting to engine: ' + e));
     }
 }

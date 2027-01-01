@@ -28,6 +28,8 @@ jobs:
       - name: Check the page scripts
         shell: bash
         run: for file in ui/*.js; do node --check "$file"; done
+      - name: Check the translations
+        run: node tests/translations.mjs
 
   audit:
     name: Known vulnerabilities

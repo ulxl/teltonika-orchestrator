@@ -28,14 +28,14 @@ function setLines(el, lines) {
 function setBadge(el, badgeClass, text) {
     const badge = document.createElement('span');
     badge.className = `badge ${badgeClass}`;
-    badge.textContent = text;
+    setText(badge, text);
     el.replaceChildren(badge);
 }
 
 function setFileLabel(id, file, size) {
     const name = document.createElement('strong');
     name.textContent = file.name;
-    document.getElementById(id).replaceChildren('Selected: ', name, ` (${size})`);
+    document.getElementById(id).replaceChildren(textNode('Selected: '), name, ` (${size})`);
 }
 
 // The page policy blocks inline handlers, so the markup names an entry of this table instead.
@@ -79,6 +79,7 @@ const UI_ACTIONS = {
     openLatestExcel: () => openLatestExcel(),
     exportRmsCsv: () => exportRmsCsv(),
     openResultsFolder: () => openResultsFolder(),
+    changeLanguage: (el) => changeLanguage(el.value),
     changeDefaultTheme: (el) => changeDefaultTheme(el.value),
     changeFontFamily: (el) => changeFontFamily(el.value),
     changeFontSize: (el) => changeFontSize(el.value),
@@ -141,13 +142,14 @@ let rafId = null;
 function setEngineStatus(text, state) {
     const statusText = document.getElementById('connectionStatus');
     const statusDot = document.querySelector('.status-dot');
-    if (statusText) statusText.innerText = text;
+    if (statusText) setText(statusText, text);
     if (statusDot) {
         statusDot.className = 'status-dot' + (state ? ' ' + state : '');
     }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    translateMarkup(document.body);
     bindUiActions();
     initSettings();
     loadTemplates();
@@ -285,6 +287,7 @@ function onActionChange() {
     if (tbody && (tbody.children.length === 0 || tbody.querySelector('td[colspan]'))) {
         const colCount = header.querySelectorAll('th').length;
         tbody.innerHTML = `<tr><td colspan="${colCount}" style="text-align: center; color: var(--text-secondary); padding: 48px;">Ready. Configure settings and click Execute Sequence.</td></tr>`;
+        translateMarkup(tbody);
     }
     const headerEl = document.getElementById('resultsHeader');
     const tableEl = document.getElementById('resultsTable') || (headerEl ? headerEl.closest('table') : null);
@@ -357,17 +360,15 @@ function initTableResizing() {
         if (!span) {
             const rawTitle = th.innerText.trim();
             if (!th.getAttribute('title')) {
-                th.setAttribute('title', rawTitle);
+                setAttr(th, 'title', rawTitle);
             }
             const textNodes = Array.from(th.childNodes).filter(n => n.nodeType === Node.TEXT_NODE);
             const text = textNodes.map(n => n.textContent).join('').trim();
             textNodes.forEach(n => n.remove());
             span = document.createElement('span');
             span.className = 'th-text';
-            span.textContent = text || rawTitle;
+            setText(span, text || rawTitle);
             th.insertBefore(span, th.firstChild);
-        } else if (!th.getAttribute('title')) {
-            th.setAttribute('title', span.innerText.trim());
         }
 
         const oldResizer = th.querySelector('.col-resizer');

@@ -12,6 +12,24 @@ use wry::WebViewBuilder;
 /// Sent when the user agrees to close the app during an operation.
 struct CloseConfirmed;
 
+fn close_question() -> (&'static str, &'static str) {
+    if rust_app::config::is_indonesian() {
+        (
+            "Masih ada operasi yang jalan",
+            "Kalau ditutup sekarang, operasinya ikut berhenti.\n\n\
+             Perangkat yang lagi di-update atau di-restore bisa berhenti di tengah jalan.\n\n\
+             Tetap mau ditutup?",
+        )
+    } else {
+        (
+            "Operation still running",
+            "Closing now stops the current operation.\n\n\
+             A device that is being updated or restored can be left unfinished.\n\n\
+             Close anyway?",
+        )
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     rust_app::updater::cleanup_old_executable();
     rust_app::job::remove_old_job_files();
@@ -65,12 +83,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let asking = Arc::new(AtomicBool::new(false));
     let close_dialog = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
-        .set_title("Operation still running")
-        .set_description(
-            "Closing now stops the current operation.\n\n\
-             A device that is being updated or restored can be left unfinished.\n\n\
-             Close anyway?",
-        )
         .set_buttons(rfd::MessageButtons::YesNo)
         .set_parent(&window);
 
@@ -85,7 +97,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // Asked on another thread, so the window keeps showing progress.
                     let (dialog, proxy, asking) = (close_dialog.clone(), proxy.clone(), asking.clone());
                     std::thread::spawn(move || {
-                        let answer = dialog.show();
+                        let (title, text) = close_question();
+                        let answer = dialog.set_title(title).set_description(text).show();
                         asking.store(false, Ordering::SeqCst);
                         if answer == rfd::MessageDialogResult::Yes {
                             let _ = proxy.send_event(CloseConfirmed);
