@@ -199,6 +199,7 @@ function editTemplate(name) {
 }
 
 function cancelTemplateEdit() {
+    document.getElementById('templateModal').removeAttribute('data-unsaved');
     editingTemplateName = null;
     const nameInput = document.getElementById('newTemplateName');
     if (nameInput) nameInput.value = '';
@@ -243,6 +244,7 @@ async function saveOrUpdateTemplate() {
         }
         document.getElementById('newTemplateName').value = '';
         document.getElementById('newTemplatePasswords').value = '';
+        document.getElementById('templateModal').removeAttribute('data-unsaved');
     }
 
     await saveTemplates();

@@ -111,6 +111,34 @@ function bindUiActions() {
     }
 }
 
+/** Closes a dialog by Escape or a click outside. Unlike the Close button, this can happen by accident. */
+function dismissDialog(overlay) {
+    if (overlay.hasAttribute('data-unsaved') && !confirm(t('Close without saving? Your entries will be lost.'))) return;
+    // Fields store their value when they lose the focus.
+    document.activeElement?.blur();
+    UI_ACTIONS[overlay.dataset.dismiss]();
+}
+
+function bindDialogDismissal() {
+    const overlays = [...document.querySelectorAll('[data-dismiss]')];
+    let pressedOn = null;
+    // Selecting text may end outside the box, so the click must also start there.
+    document.addEventListener('mousedown', event => { pressedOn = event.target; });
+    for (const overlay of overlays) {
+        overlay.addEventListener('click', event => {
+            if (event.target === overlay && pressedOn === overlay) dismissDialog(overlay);
+        });
+        overlay.addEventListener('input', () => overlay.toggleAttribute('data-unsaved', overlay.matches('#templateModal, #scheduleModal')));
+    }
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || event.repeat || event.isComposing) return;
+        // An open list uses Escape for itself.
+        if (CSS.supports('selector(select:open)') && document.querySelector('select:open')) return;
+        const overlay = overlays.findLast(el => getComputedStyle(el).display !== 'none');
+        if (overlay) dismissDialog(overlay);
+    });
+}
+
 let eventSource = null;
 let currentTemplates = [];
 let configLoaded = false;
@@ -158,6 +186,7 @@ function setEngineStatus(text, state) {
 document.addEventListener('DOMContentLoaded', () => {
     translateMarkup(document.body);
     bindUiActions();
+    bindDialogDismissal();
     initSettings();
     const settingsLoaded = loadTemplates();
     updateIpStats();
@@ -183,7 +212,7 @@ function switchCategory(cat) {
     const portInput = document.getElementById('port');
 
     if (cat === 'general') {
-        select.value = 'verify';
+        select.value = 'bundle_check';
         portInput.value = getSavedRouterPort();
         portInput.readOnly = false;
         portInput.style.opacity = '1';

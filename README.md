@@ -46,6 +46,8 @@ Later versions are installed from **Settings > Check for Updates**.
 
 ## What's New in v1.10
 
+- **Easier to close** (v1.10.1): dialogs also close with Esc or a click outside the box.
+- **Bundle check first** (v1.10.1): it is now the preselected action in the General tab.
 - **Firmware updates without SSH**: everything now works through the web interface, so only the HTTPS port is needed.
 - **Safer updates**: nothing is installed unless the device approves the file and can keep its settings.
 - **No needless uploads**: devices that already run the version of the file are skipped.

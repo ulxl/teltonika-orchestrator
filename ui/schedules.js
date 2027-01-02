@@ -101,6 +101,7 @@ function renderSchedules() {
 
 /** Without a schedule, the form starts with the devices and login of the main page. */
 function fillScheduleForm(s = null) {
+    field('scheduleModal').removeAttribute('data-unsaved');
     editingScheduleId = s ? s.id : '';
     setText(field('scheduleFormTitle'), s ? `Edit "${s.name}"` : 'Add New Schedule');
     setText(field('scheduleSubmitBtn'), s ? 'Save Changes' : 'Add Schedule');

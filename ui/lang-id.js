@@ -96,6 +96,7 @@ const INDONESIAN = {
     'Standardized successfully': 'Password berhasil distandarisasi',
     'Verified successfully': 'Password cocok',
     'Retry Failed': 'Ulangi yang Gagal',
+    'Close without saving? Your entries will be lost.': 'Tutup tanpa menyimpan? Isian Anda akan hilang.',
     'Trust New Identity': 'Percayai Identitas Baru',
     'Trust New Identity ({0})': 'Percayai Identitas Baru ({0})',
     'Open Excel Result': 'Buka Hasil Excel',

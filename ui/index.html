@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Teltonika Orchestrator v1.10.0</title>
+    <title>Teltonika Orchestrator v1.10.1</title>
     <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
             <div class="header-title-group">
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <div class="header-brand">Teltonika <span class="accent-serif">Orchestrator</span></div>
-                    <span class="version-badge">v1.10.0</span>
+                    <span class="version-badge">v1.10.1</span>
                 </div>
                 <div class="header-sub">Native Automation Suite</div>
             </div>
@@ -57,6 +57,7 @@
                 <div class="form-group">
                     <label>Action</label>
                     <select id="action" data-change="onActionChange">
+                        <option value="bundle_check" class="opt-general">Check Info (Bundle: 6443, 8443, 9443)</option>
                         <option value="verify" class="opt-general">Verify Admin Password</option>
                         <option value="standardize" class="opt-general">Standardize Admin Password</option>
                         <option value="backup_config" class="opt-general">Backup Configuration (.tar.gz)</option>
@@ -64,7 +65,6 @@
                         <option value="update_firmware" class="opt-general">Update Firmware (.bin)</option>
                         <option value="reconnect_rms" class="opt-general">Reconnect RMS (Single Port)</option>
                         <option value="reconnect_rms_bundle" class="opt-general">Reconnect RMS (Bundle: 6443, 8443, 9443)</option>
-                        <option value="bundle_check" class="opt-general">Check Info (Bundle: 6443, 8443, 9443)</option>
                         <option value="clear_arp" class="opt-router" style="display:none;">Clear ARP Cache (UBUS)</option>
                         <option value="extract_data" class="opt-router" style="display:none;">Extract Device & Modem Data</option>
                         <option value="check_wifi" class="opt-ap" style="display:none;">Check SSID & Password</option>
@@ -226,7 +226,7 @@
         </div>
     </div>
 
-    <div class="modal-overlay" id="templateModal">
+    <div class="modal-overlay" id="templateModal" data-dismiss="closeTemplateModal">
         <div class="modal">
             <div class="modal-title">
                 <span>Manage Password Templates</span>
@@ -252,7 +252,7 @@
         </div>
     </div>
 
-    <div class="modal-overlay" id="scheduleModal">
+    <div class="modal-overlay" id="scheduleModal" data-dismiss="closeScheduleModal">
         <div class="modal schedule-modal">
             <div class="modal-title"><span>Schedules</span></div>
             <div class="schedule-hint">Schedules run while this app is open and the computer is awake. Only actions that do not change devices can be scheduled.</div>
@@ -299,7 +299,7 @@
         </div>
     </div>
 
-    <div class="modal-overlay" id="historyModal">
+    <div class="modal-overlay" id="historyModal" data-dismiss="closeHistoryModal">
         <div class="modal history-modal">
             <div class="modal-title"><span>History</span></div>
             <div class="history-part" id="historyOverview">
@@ -331,7 +331,7 @@
         </div>
     </div>
 
-    <div class="modal-overlay" id="settingsModal">
+    <div class="modal-overlay" id="settingsModal" data-dismiss="closeSettingsModal">
         <div class="modal">
             <div class="modal-title">
                 <span>Preferences & Settings</span>
@@ -417,7 +417,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <span style="font-weight: 800; font-size: 13.5px; color: var(--text-primary);">Teltonika Orchestrator</span>
-                            <span class="version-badge" id="appVersionBadge">v1.10.0</span>
+                            <span class="version-badge" id="appVersionBadge">v1.10.1</span>
                         </div>
                         <button type="button" class="btn btn-secondary btn-sm" id="btnCheckUpdate" data-click="checkForAppUpdate" style="font-size: 11px; padding: 2px 10px; height: 26px;">Check for Updates</button>
                     </div>
@@ -510,7 +510,7 @@
         </div>
     </div>
 
-    <div class="modal-overlay" id="rebootConfirmModal">
+    <div class="modal-overlay" id="rebootConfirmModal" data-dismiss="closeRebootConfirmModal">
         <div class="modal" style="width: 440px;">
             <div class="modal-title">
                 <span>Confirm Device Reboot</span>
