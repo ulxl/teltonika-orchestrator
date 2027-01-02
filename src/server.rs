@@ -377,7 +377,6 @@ async fn start_job(
         enable_mac_filter,
         username,
         port,
-        ssh_port: if cfg.default_ssh_port == 0 { 22 } else { cfg.default_ssh_port },
         workers,
         firmware_path: firmware_file.as_ref().map(|f| f.path().to_string_lossy().to_string()),
         backup_file_path: backup_file.as_ref().map(|f| f.path().to_string_lossy().to_string()),

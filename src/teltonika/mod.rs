@@ -52,7 +52,6 @@ pub struct JobParams {
     pub enable_mac_filter: bool,
     pub username: String,
     pub port: String,
-    pub ssh_port: u16,
     pub workers: usize,
     pub firmware_path: Option<String>,
     pub backup_file_path: Option<String>,

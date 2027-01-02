@@ -132,13 +132,15 @@ function onScheduleActionChange() {
 }
 
 async function saveSchedule() {
+    const targets = field('scheduleTargets').value.split(/[\n,;]+/).map(t => t.trim()).filter(Boolean);
+    if (field('scheduleAction').value !== 'bundle_check' && !confirmPlainHttp(targets.map(x => x.replace(/^https?:\/\//, '').replace(/\/+$/, '')), field('schedulePort').value)) return;
     try {
         await postSchedule('', {
             id: editingScheduleId,
             name: field('scheduleName').value.trim(),
             enabled: field('scheduleEnabled').checked,
             action: field('scheduleAction').value,
-            targets: field('scheduleTargets').value.split(/[\n,;]+/).map(t => t.trim()).filter(Boolean).join('\n'),
+            targets: targets.join('\n'),
             template: field('scheduleTemplate').value,
             username: field('scheduleUser').value.trim(),
             port: field('schedulePort').value.trim(),

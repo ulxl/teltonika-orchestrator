@@ -13,18 +13,25 @@ pub(super) fn passwd_command(user: &str, new_password: &str) -> String {
     )
 }
 
+/// The rule in the answer of a device that finds the new password too simple.
+fn password_rule(refusal: &str) -> Option<&str> {
+    let text = refusal.to_lowercase();
+    let is_rule = text.contains("password") && ["minimum", "at least", "uppercase", "characters"].iter().any(|word| text.contains(word));
+    let reason = refusal.strip_prefix("REST HTTP ").and_then(|rest| rest.split_once(' ')).map_or(refusal, |(_, reason)| reason);
+    is_rule.then_some(reason)
+}
+
 /// Changes the password, then logs in with the new one. Only that login counts as success.
 pub async fn standardize_password(
     session: &Session<'_>,
     username: &str,
     current: &str,
     target: &str,
-    ssh_port: u16,
     tx: &broadcast::Sender<String>,
     label: &str,
 ) -> Result<(), String> {
     // `Ok` means accepted, `NoReply` means it might have been applied.
-    let mut outcome = if session.is_ubus {
+    let outcome = if session.is_ubus {
         session.ubus("ash", &["-c", &passwd_command(username, target)]).await.map(|_| ())
     } else {
         let mut user_id = username.to_string();
@@ -47,24 +54,11 @@ pub async fn standardize_password(
         rest_result(session.client.put(format!("{}/{}", users_url, user_id)).bearer_auth(session.token).json(&payload).send().await).await
     };
 
-    let refused = match &outcome {
-        Err(UbusError::Failed(e)) => Some(e.clone()),
-        _ => None,
-    };
-    if let Some(first_error) = refused {
-        let _ = tx.send(format!("[INFO] {} Web method refused ({}). Trying SSH...", label, first_error));
-        let handle = session
-            .matching_ssh(ssh_port, &["root"], current)
-            .await
-            .map_err(|e| format!("{}; {}", first_error, e))?;
-        outcome = match ssh::exec(&handle, &passwd_command(username, target), Duration::from_secs(20)).await {
-            Ok(out) if out.exit_code.is_none() => Err(UbusError::NoReply("SSH closed early".to_string())),
-            Ok(out) => out.into_success().map(|_| ()).map_err(UbusError::Failed),
-            Err(e) => Err(UbusError::NoReply(e)),
-        };
-        if let Err(UbusError::Failed(e)) = &outcome {
-            return Err(format!("{}; SSH: {}", first_error, e));
-        }
+    if let Err(UbusError::Failed(refusal)) = &outcome {
+        return Err(match password_rule(refusal) {
+            Some(rule) => format!("The device refused the new password, so nothing was changed. {}", rule),
+            None => format!("The device refused the password change: {}", refusal),
+        });
     }
 
     for _ in 0..3 {

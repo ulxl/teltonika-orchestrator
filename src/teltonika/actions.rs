@@ -8,7 +8,6 @@ pub(super) struct Action<'a> {
     pub(super) tx: &'a broadcast::Sender<String>,
     /// The password that the device accepted.
     pub(super) password: &'a str,
-    pub(super) ssh_port: u16,
     pub(super) port: u16,
 }
 
@@ -54,7 +53,6 @@ pub(super) async fn standardize(action: &Action<'_>, target_item: String) -> Dev
     let session = action.session;
     let params = action.params;
     let tx = action.tx;
-    let ssh_port = action.ssh_port;
     let active_pwd = action.password.to_string();
     let Some(target_standard_pwd) = params.standard_passwords.first().cloned() else {
         return failed(target_item, vec![active_pwd, "-".to_string(), "No target password is set".to_string()]);
@@ -70,7 +68,7 @@ pub(super) async fn standardize(action: &Action<'_>, target_item: String) -> Dev
     }
 
     let _ = tx.send(format!("[INFO] {} Standardizing password...", target_item));
-    return match standardize_password(session, &params.username, &active_pwd, &target_standard_pwd, ssh_port, tx, &target_item).await {
+    return match standardize_password(session, &params.username, &active_pwd, &target_standard_pwd, tx, &target_item).await {
         Ok(()) => {
             let _ = tx.send(format!("[SUCCESS] {} New password verified by login.", target_item));
             succeeded(target_item, vec![active_pwd, target_standard_pwd, "Standardized and verified".to_string()])

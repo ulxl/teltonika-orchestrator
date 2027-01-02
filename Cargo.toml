@@ -1,6 +1,6 @@
 [package]
 name = "teltonika-orchestrator"
-version = "1.9.1"
+version = "1.9.2"
 edition = "2024"
 authors = ["Hilmy <https://github.com/ulxl>"]
 description = "High-Performance Teltonika Fleet Automation Engine built with Rust, Tokio, Axum & Wry."

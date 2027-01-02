@@ -200,7 +200,6 @@ fn build_params(schedule: &Schedule, cfg: &AppConfig) -> Result<JobParams, Strin
         enable_mac_filter: false,
         username: if schedule.username.trim().is_empty() { "admin".to_string() } else { schedule.username.trim().to_string() },
         port: schedule.port.clone(),
-        ssh_port: if cfg.default_ssh_port == 0 { 22 } else { cfg.default_ssh_port },
         workers: cfg.default_workers.clamp(1, 50),
         firmware_path: None,
         backup_file_path: None,

@@ -1,4 +1,4 @@
-//! Talks to a device after login: REST, UBUS and a matching SSH connection.
+//! Talks to a device after login: REST and UBUS.
 use super::*;
 
 #[derive(Debug)]
@@ -108,37 +108,9 @@ impl Session<'_> {
         let field = |key: &str| val.pointer(&format!("/data/mnfinfo/{}", key)).and_then(|v| v.as_str()).and_then(known);
         (field("serial"), field("mac"))
     }
-
-    /// Opens SSH and proves it reaches the same device as this web session.
-    pub(super) async fn matching_ssh(&self, ssh_port: u16, users: &[&str], password: &str) -> Result<SshHandle, String> {
-        let handle = ssh::connect(self.host, ssh_port, users, password).await?;
-        let expected = self.identity().await;
-        let mut found = [None, None];
-        for (slot, flag) in found.iter_mut().zip(["-s", "-m"]) {
-            let out = ssh::exec(&handle, &format!("mnf_info {}", flag), Duration::from_secs(10)).await;
-            *slot = out.ok().and_then(|o| o.into_success().ok()).and_then(|s| known(&s));
-        }
-        let [serial, mac] = found;
-        if same_device(&expected, &(serial, mac)) {
-            Ok(handle)
-        } else {
-            Err(format!("SSH port {} could not be confirmed as the same device, nothing was changed", ssh_port))
-        }
-    }
 }
 
 pub(super) fn known(value: &str) -> Option<String> {
     let clean = value.trim();
     (!clean.is_empty() && clean != "N/A").then(|| clean.to_string())
-}
-
-pub(super) fn same_device(web: &(Option<String>, Option<String>), ssh: &(Option<String>, Option<String>)) -> bool {
-    if let (Some(a), Some(b)) = (&web.0, &ssh.0) {
-        return a.eq_ignore_ascii_case(b);
-    }
-    let hex = |m: &str| m.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_uppercase();
-    match (&web.1, &ssh.1) {
-        (Some(a), Some(b)) => hex(a).len() == 12 && hex(a) == hex(b),
-        _ => false,
-    }
 }

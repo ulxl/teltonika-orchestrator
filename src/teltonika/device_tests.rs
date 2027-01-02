@@ -14,11 +14,13 @@ struct Device {
     serial: &'static str,
     rest_password_change: bool,
     ignore_passwd: bool,
+    refusal: &'static str,
     ubus_code: i64,
     wireless: String,
     interfaces: Value,
     put_success: bool,
-    restore_exit: u32,
+    /// Part of the address of a restore step that the device refuses.
+    refused_step: &'static str,
     image_test_exit: u32,
     corrupt_upload: bool,
     reboots_after_flash: bool,
@@ -38,11 +40,12 @@ fn device() -> Device {
         serial: "1111",
         rest_password_change: true,
         ignore_passwd: false,
+        refusal: "nope",
         ubus_code: 0,
         wireless: String::new(),
         interfaces: json!([]),
         put_success: true,
-        restore_exit: 0,
+        refused_step: "-",
         image_test_exit: 0,
         corrupt_upload: false,
         reboots_after_flash: true,
@@ -91,7 +94,8 @@ async fn http(AxState(dev): AxState<Shared>, method: axum::http::Method, uri: Ur
             }
             reply(200, json!({"success": true}))
         }
-        "/api/users/config/7" => reply(422, json!({"success": false, "errors": [{"error": "nope"}]})),
+        "/api/users/config/7" => reply(422, json!({"success": false, "errors": [{"error": d.refusal}]})),
+        "/api/backup/actions/upload" | "/api/backup/actions/apply" if !path.ends_with(d.refused_step) => reply(200, json!({"success": true})),
         "/api/wireless/interfaces/config" => reply(200, json!({"data": d.interfaces})),
         p if p.starts_with("/api/wireless/interfaces/config/") => reply(200, json!({"success": d.put_success})),
         _ => reply(404, json!({})),
@@ -147,16 +151,12 @@ impl russh::server::Handler for SshMock {
                 bytes[0] ^= 1;
             }
             (0, sha2::Sha256::digest(&bytes).iter().map(|b| format!("{:02x}", b)).collect::<String>() + "  /tmp/firmware.bin")
-        } else if cmd == "mnf_info -s" {
-            (0, "1111\n".to_string())
         } else if cmd == "cat /etc/version" {
             (0, d.version.clone())
         } else if cmd == "cat /proc/uptime" {
             (0, format!("{} 1.0", d.uptime))
         } else if cmd.starts_with("sysupgrade -T") {
             (d.image_test_exit, "Invalid image type".to_string())
-        } else if cmd.starts_with("sysupgrade -r") {
-            (d.restore_exit, String::new())
         } else if cmd.starts_with("sysupgrade /tmp") {
             if d.reboots_after_flash {
                 d.version = "FW_NEW".into();
@@ -237,7 +237,6 @@ fn job(mode: &str, port: String) -> JobParams {
         enable_mac_filter: false,
         username: "admin".into(),
         port,
-        ssh_port: 22,
         workers: 1,
         firmware_path: None,
         backup_file_path: None,
@@ -342,46 +341,50 @@ async fn ubus_failures_are_errors() {
 async fn password_change_needs_a_working_login() {
     let client = test_client();
     let tx = broadcast::channel(64).0;
-    for (rest_works, ignored, serial, expect_ok) in [
-        (true, false, "1111", true),   // REST
-        (false, false, "1111", true),  // SSH fallback on the same device
-        (true, true, "1111", false),   // accepted but not applied
-        (false, false, "2222", false), // SSH leads to a different device
+    for (rest_works, ignored, expected) in [
+        (true, false, Ok(())),
+        (false, false, Err("refused the password change: REST HTTP 422 nope")),
+        (true, true, Err("Not confirmed")), // accepted but not applied
     ] {
-        let (dev, base, ssh_port) = start(Device { rest_password_change: rest_works, ignore_passwd: ignored, serial, ..device() }).await;
-        let res = standardize_password(&session!(client, &base, false), "admin", "old", "new", ssh_port, &tx, "x").await;
-        assert_eq!(res.is_ok(), expect_ok, "{:?}", res);
-        if serial == "2222" {
-            assert!(res.unwrap_err().contains("same device"));
-            assert!(!logged(&dev, "passwd"));
+        let (dev, base, _) = start(Device { rest_password_change: rest_works, ignore_passwd: ignored, ..device() }).await;
+        let res = standardize_password(&session!(client, &base, false), "admin", "old", "new", &tx, "x").await;
+        match expected {
+            Ok(()) => assert!(res.is_ok() && dev.lock().unwrap().password == "new", "{:?}", res),
+            Err(text) => assert!(res.as_ref().unwrap_err().contains(text) && dev.lock().unwrap().password == "old", "{:?}", res),
         }
     }
 }
 
 #[tokio::test]
-async fn restore_checks_file_device_and_exit_code() {
+async fn too_simple_passwords_are_explained() {
     let client = test_client();
     let tx = broadcast::channel(64).0;
+    let rule = "A password of minimum 8 characters and maximum 4094 characters, at least one uppercase letter, one lowercase letter, one number, one special character is accepted.";
+    let (dev, base, _) = start(Device { rest_password_change: false, refusal: rule, ..device() }).await;
+    let error = standardize_password(&session!(client, &base, false), "admin", "old", "new", &tx, "x").await.unwrap_err();
+    assert_eq!(error, format!("The device refused the new password, so nothing was changed. {}", rule));
+    assert_eq!(dev.lock().unwrap().password, "old");
+}
+
+#[tokio::test]
+async fn restore_checks_file_and_every_step() {
+    let client = test_client();
     let mut gz = vec![0x1f, 0x8b];
     gz.extend(vec![7u8; 200_000]);
-    for (file, serial, exit, expected) in [
-        (gz.clone(), "1111", 0, Ok("reboot sent")),
-        (gz.clone(), "1111", 1, Err("exit code 1")),
-        (gz.clone(), "2222", 0, Err("same device")),
-        (b"PK zip file, not a backup".to_vec(), "1111", 0, Err("not a valid")),
+    for (file, refused_step, is_ubus, expected, applied) in [
+        (&gz[..], "-", false, Ok("Restore accepted"), true),
+        (&gz[..], "upload", false, Err("upload failed: REST HTTP 404"), false),
+        (&gz[..], "apply", false, Err("apply refused: REST HTTP 404"), true),
+        (&gz[..], "-", true, Err("needs a newer firmware"), false),
+        (b"PK zip file, not a backup", "-", false, Err("not a valid"), false),
     ] {
-        let (dev, base, ssh_port) = start(Device { serial, restore_exit: exit, ..device() }).await;
-        let res = restore_backup(&session!(client, &base, false), &file, "old", ssh_port, &tx, "x").await;
+        let (dev, base, _) = start(Device { refused_step, ..device() }).await;
+        let res = restore_backup(&session!(client, &base, is_ubus), file).await;
         match expected {
-            Ok(text) => {
-                assert!(res.unwrap().contains(text));
-                assert_eq!(dev.lock().unwrap().file, file);
-            }
-            Err(text) => {
-                assert!(res.as_ref().unwrap_err().contains(text), "{:?}", res);
-                assert!(!logged(&dev, "ssh reboot"));
-            }
+            Ok(text) => assert!(res.as_ref().unwrap().contains(text), "{:?}", res),
+            Err(text) => assert!(res.as_ref().unwrap_err().contains(text), "{:?}", res),
         }
+        assert_eq!(logged(&dev, "/api/backup/actions/apply"), applied);
     }
 }
 

@@ -89,10 +89,11 @@ pub(super) async fn run_device_task(
 
     let mut port_active = is_port_open(&host, port_num, 1000).await;
     if !port_active && allows_port_fallback(&params.mode, explicit_port.is_some(), is_ap) {
-        for (scheme, port) in [("https", 443), ("https", 8443), ("http", 80)] {
+        // Never port 80: the password would be sent without encryption.
+        for port in [443, 8443] {
             if is_port_open(&host, port, 500).await {
                 let _ = tx.send(format!("[INFO] {} Port {} is closed. Reading from port {} instead.", target_item, port_num, port));
-                base_url = format!("{}://{}:{}", scheme, host, port);
+                base_url = format!("https://{}:{}", host, port);
                 port_active = true;
                 break;
             }
@@ -135,7 +136,6 @@ pub(super) async fn run_device_task(
         token: &token,
         is_ubus,
     };
-    let ssh_port = if params.ssh_port == 0 { 22 } else { params.ssh_port };
     let mut info = DeviceInfo { password: active_pwd.clone(), ..Default::default() };
     if matches!(mode, "check_wifi" | "add_mac") {
         // Read now: adding a MAC restarts Wi-Fi.
@@ -143,7 +143,7 @@ pub(super) async fn run_device_task(
     }
     *device = Some(info);
 
-    let action = Action { session: &session, params: &params, tx: &tx, password: &active_pwd, ssh_port, port: port_num };
+    let action = Action { session: &session, params: &params, tx: &tx, password: &active_pwd, port: port_num };
     match mode {
         "verify" => actions::verify(&action, target_item).await,
         "standardize" => actions::standardize(&action, target_item).await,

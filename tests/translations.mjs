@@ -75,7 +75,7 @@ for (const file of [...files('src/', '.rs'), ...files('src/teltonika/', '.rs')].
 
 // How the pieces work together.
 expect(page.t('No answer during login (timed out)'), 'Perangkat tidak merespons saat login (timeout)');
-expect(page.t('restore command failed: exit code 1 bad file'), 'perintah restore gagal: exit code 1 bad file');
+expect(page.t('upload failed: exit code 1 bad file'), 'upload gagal: exit code 1 bad file');
 expect(page.translateLog('[ERROR] 10.0.0.1:8443 Wrong Password.'), '[ERROR] 10.0.0.1:8443 Password salah.');
 expect(page.translateLog('[ERROR] router-1 Target port 443 unreachable. Skipping.'), '[ERROR] router-1 Port 443 tidak dapat dihubungi. Dilewati.');
 expect(page.translateLog('[INFO] Working on 10.0.0.1...'), '[INFO] Memproses 10.0.0.1...');

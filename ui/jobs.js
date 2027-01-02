@@ -1,9 +1,20 @@
 // Starts, follows and cancels operations.
 
+/** What devices with current firmware ask of a password. */
+function missingInPassword(password) {
+    return [
+        [password.length >= 8, 'at least 8 characters'],
+        [/[A-Z]/.test(password), 'an uppercase letter'],
+        [/[a-z]/.test(password), 'a lowercase letter'],
+        [/[0-9]/.test(password), 'a number'],
+        [/[^A-Za-z0-9]/.test(password), 'a symbol']
+    ].filter(([present]) => !present).map(([, rule]) => rule);
+}
+
 /** Asks before actions that can lock out or interrupt devices. Every other action starts at once. */
 function confirmRiskyAction(action, ips, file) {
     const count = ips.length;
-    const password = document.getElementById('standardPasswordInput').value.split(',')[0].trim();
+    const password = document.getElementById('standardPasswordInput').value.split(',').map(p => p.trim()).filter(Boolean)[0] || '';
     const question = {
         update_firmware: `Update the firmware of ${count} device(s)?\n\nFile: ${file && file.name}\n\nThe devices restart and are offline for a few minutes.`,
         restore_config: `Restore this backup to ${count} device(s)?\n\nFile: ${file && file.name}\n\nTheir current configuration is replaced and they restart.`,
@@ -11,9 +22,19 @@ function confirmRiskyAction(action, ips, file) {
     }[action];
     if (!question) return true;
     const shown = ips.slice(0, 10).join('\n') + (count > 10 ? t(`\n...and ${count - 10} more`) : '');
-    const warning = action === 'standardize' && PUBLISHED_PASSWORDS.includes(password)
-        ? '\n\n' + t('Warning: this password was the default of older app versions, so it is publicly known.') : '';
-    return confirm(`${t(question)}${warning}\n\n${shown}`);
+    const warnings = [];
+    if (action === 'standardize') {
+        const missing = missingInPassword(password);
+        if (missing.length > 0) warnings.push(t(`Warning: many devices will refuse this password. Missing: ${missing.join('; ')}.`));
+        if (PUBLISHED_PASSWORDS.includes(password)) warnings.push(t('Warning: this password was the default of older app versions, so it is publicly known.'));
+    }
+    return confirm([t(question), ...warnings, shown].join('\n\n'));
+}
+
+/** Port 80 is the only one that is used without encryption. */
+function confirmPlainHttp(targets, defaultPort) {
+    const isPlain = targets.some(target => (target.split(':')[1] || String(defaultPort).trim()) === '80');
+    return !isPlain || confirm(t('Port 80 is not encrypted, so others in the network can read your passwords. Use HTTPS (port 443) if possible. Continue anyway?'));
 }
 
 async function executeSequence(ipsToRun = null) {
@@ -53,6 +74,7 @@ async function executeSequence(ipsToRun = null) {
 
     const file = (action === 'update_firmware' ? fileInput : backupInput).files[0];
     if (!confirmRiskyAction(action, ips, file)) return;
+    if (action !== 'update_firmware' && !isBundleAction() && !confirmPlainHttp(ips, document.getElementById('port').value)) return;
 
     const enableMacFilter = action === 'add_mac' && document.getElementById('enableMacFilter').checked;
     if (enableMacFilter && !confirm(t(`Turn on the MAC whitelist on ${ips.length} device(s)? Every Wi-Fi client that is not listed will be disconnected.`))) {
