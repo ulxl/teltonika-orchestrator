@@ -4,7 +4,7 @@ const LOG_TAGS = { SUCCESS: 'badge badge-success', ERROR: 'badge badge-danger', 
 
 function renderLogLine(line, time, msg) {
     const stamp = document.createElement('span');
-    stamp.style.cssText = 'color:var(--text-muted);margin-right:8px;font-size:10px;font-family:var(--font-mono);';
+    stamp.style.cssText = 'color:var(--text-muted);margin-right:8px;font-size: var(--font-size-xs);font-family:var(--font-mono);';
     stamp.textContent = time;
     line.replaceChildren(stamp);
     for (const part of msg.split(/(\[(?:SUCCESS|ERROR|INFO|DEBUG)\])/)) {
@@ -12,7 +12,7 @@ function renderLogLine(line, time, msg) {
         if (tag in LOG_TAGS) {
             const badge = document.createElement('span');
             badge.className = LOG_TAGS[tag];
-            badge.style.cssText = `font-size:9px;margin-right:4px;${tag === 'DEBUG' ? 'color:#94a3b8;' : ''}`;
+            badge.style.cssText = `font-size: var(--font-size-xs);margin-right:4px;${tag === 'DEBUG' ? 'color:#94a3b8;' : ''}`;
             badge.textContent = tag === 'DEBUG' ? part : tag;
             line.appendChild(badge);
         } else if (part) {

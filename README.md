@@ -44,14 +44,11 @@ Later versions are installed from **Settings > Check for Updates**.
 - No passwords are built in. Your passwords and device lists stay on your computer and are sent only to your devices.
 - Saved passwords are encrypted for your Windows account. Excel results can contain passwords as readable text, so keep the workspace folder private.
 
-## What's New in v1.10
+## What's New in v1.11
 
-- **Update notice** (v1.10.2): a button at the top shows when a new version is available. Nothing is installed before you click the update button.
-- **Easier to close** (v1.10.1): dialogs also close with Esc or a click outside the box.
-- **Bundle check first** (v1.10.1): it is now the preselected action in the General tab.
-- **Firmware updates without SSH**: everything now works through the web interface, so only the HTTPS port is needed.
-- **Safer updates**: nothing is installed unless the device approves the file and can keep its settings.
-- **No needless uploads**: devices that already run the version of the file are skipped.
+- **Calmer look**: softer colors in both themes, consistent text sizes and fewer bold capitals.
+- **More room for results**: the summary is one compact row above the table.
+- **Labels for schedules**: every field of the schedule form now says what it is for.
 
 See the [changelog](CHANGELOG.md) for all versions.
 

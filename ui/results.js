@@ -335,7 +335,7 @@ function applyResultPayload(raw) {
                 btnRetry.type = 'button';
                 btnRetry.className = 'btn btn-secondary btn-sm';
                 btnRetry.style.padding = '3px 8px';
-                btnRetry.style.fontSize = '11px';
+                btnRetry.style.fontSize = 'var(--font-size-xs)';
                 btnRetry.style.lineHeight = '1';
                 setAttr(btnRetry, 'title', 'Retry extraction for ' + ip);
                 btnRetry.innerHTML = '<svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 3px;"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>Retry';
@@ -347,7 +347,7 @@ function applyResultPayload(raw) {
                 btnReboot.type = 'button';
                 btnReboot.className = 'btn btn-danger btn-sm';
                 btnReboot.style.padding = '3px 8px';
-                btnReboot.style.fontSize = '11px';
+                btnReboot.style.fontSize = 'var(--font-size-xs)';
                 btnReboot.style.lineHeight = '1';
                 setAttr(btnReboot, 'title', 'Reboot device ' + ip);
                 btnReboot.innerHTML = '<svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 3px;"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>Reboot';

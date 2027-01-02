@@ -304,7 +304,7 @@ function onActionChange() {
     const tbody = document.getElementById('resultsBody');
     if (tbody && (tbody.children.length === 0 || tbody.querySelector('td[colspan]'))) {
         const colCount = header.querySelectorAll('th').length;
-        tbody.innerHTML = `<tr><td colspan="${colCount}" style="text-align: center; color: var(--text-secondary); padding: 48px;">Ready. Configure settings and click Execute Sequence.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="${colCount}" style="text-align: center; color: var(--text-secondary); padding: 48px;">Ready. Configure settings and click Run.</td></tr>`;
         translateMarkup(tbody);
     }
     const headerEl = document.getElementById('resultsHeader');

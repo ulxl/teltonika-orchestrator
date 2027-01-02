@@ -171,7 +171,7 @@ async function executeSequence(ipsToRun = null) {
 
 function showExecutionUI() {
     hideCancellingState();
-    setEngineStatus('Executing...', 'running');
+    setEngineStatus('Running...', 'running');
     document.getElementById('runBtn').style.display = 'none';
     document.getElementById('stopBtn').style.display = 'inline-flex';
     document.getElementById('progressBox').style.display = 'block';
@@ -193,7 +193,7 @@ async function catchUp() {
     updateSummaryMetrics();
     if (!run.active) return finishExecution(run.file || '');
     document.getElementById('progressBar').style.width = `${execTotal > 0 ? (execSuccess + execFailed) / execTotal * 100 : 0}%`;
-    if (!isCancelling) setEngineStatus('Executing...', 'running');
+    if (!isCancelling) setEngineStatus('Running...', 'running');
 }
 
 /** Shows an operation that was already running when the page was loaded. */

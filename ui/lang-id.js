@@ -3,7 +3,6 @@
 
 const INDONESIAN = {
     // Header and main form
-    'Native Automation Suite': 'Kelola banyak perangkat sekaligus',
     'Toggle Theme': 'Ganti tema',
     'Scheduled operations': 'Operasi terjadwal',
     'Schedules': 'Jadwal',
@@ -49,7 +48,7 @@ const INDONESIAN = {
     'User': 'User',
     'Port': 'Port',
     'Workers': 'Worker',
-    'Execute Sequence': 'Jalankan',
+    'Run': 'Jalankan',
     'Cancel Operation': 'Batalkan',
     '{0} valid': '{0} valid',
     '{0} duplicate': '{0} duplikat',
@@ -58,7 +57,7 @@ const INDONESIAN = {
     'Runs once: {0}': 'Hanya dijalankan sekali: {0}',
 
     // Results
-    'Execution Status': 'Hasil',
+    'Results': 'Hasil',
     'Table': 'Tabel',
     'Logs': 'Log',
     'Total IPs': 'Total IP',
@@ -70,7 +69,7 @@ const INDONESIAN = {
     'Duration': 'Durasi',
     'Status': 'Status',
     'Details': 'Keterangan',
-    'Ready. Configure settings and click Execute Sequence.': 'Siap. Atur konfigurasi di sebelah kiri, lalu klik Jalankan.',
+    'Ready. Configure settings and click Run.': 'Siap. Atur konfigurasi di sebelah kiri, lalu klik Jalankan.',
     'MAC Whitelist': 'Whitelist MAC',
     'SSID & Keys': 'SSID & Password',
     'Added MACs': 'MAC yang Ditambahkan',
@@ -138,7 +137,7 @@ const INDONESIAN = {
     'Please select a firmware (.bin) file first.': 'Pilih file firmware (.bin) terlebih dahulu.',
     'Please select a backup (.tar.gz) file first.': 'Pilih file backup (.tar.gz) terlebih dahulu.',
     'Turn on the MAC whitelist on {0} device(s)? Every Wi-Fi client that is not listed will be disconnected.': 'Aktifkan whitelist MAC di {0} perangkat? Semua perangkat Wi-Fi yang tidak terdaftar akan terputus.',
-    'Executing...': 'Sedang berjalan...',
+    'Running...': 'Sedang berjalan...',
     'Request failed: {0:t}': 'Permintaan gagal: {0}',
     'Trying to cancel...': 'Membatalkan...',
     'Cancelling...': 'Membatalkan...',
@@ -178,7 +177,8 @@ const INDONESIAN = {
     // Schedules
     'Schedules run while this app is open and the computer is awake. Only actions that do not change devices can be scheduled.': 'Jadwal hanya berjalan saat aplikasi ini terbuka dan komputer tidak sleep. Hanya aksi yang tidak mengubah perangkat yang dapat dijadwalkan.',
     'Add New Schedule': 'Tambah Jadwal Baru',
-    'Name (e.g. Weekly backup)': 'Nama (misal: Backup mingguan)',
+    'e.g. Weekly backup': 'misal: Backup mingguan',
+    'Days': 'Hari',
     'Name': 'Nama',
     'Time': 'Jam',
     'Mon': 'Sen',
@@ -266,7 +266,7 @@ const INDONESIAN = {
     'UI Font Size': 'Ukuran Font',
     'Compact (13px)': 'Kecil (13px)',
     'Normal (14px)': 'Normal (14px)',
-    'Large (15.5px)': 'Besar (15.5px)',
+    'Large (16px)': 'Besar (16px)',
     'Default Worker Threads': 'Jumlah Worker',
     'Router Port': 'Port Router',
     'AP Port': 'Port AP',

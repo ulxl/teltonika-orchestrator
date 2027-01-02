@@ -1,4 +1,7 @@
-New in v1.10.2
+New in v1.11.0
 
-- Update notice: when a new version is available, a button appears at the top after the app starts. It opens the release notes, and nothing is installed before you click the update button.
-- Example bundle ports: new workspaces start with the example ports 1001, 1002 and 1003. Enter the forwarded ports of your own devices in Settings. Ports that are already saved stay as they are.
+- Calmer look: labels and headings are no longer all bold capitals, text sizes and corners follow one scale, and the bright whites are softer in both themes.
+- More room for results: the four summary boxes are now one compact row. Click Success or Failed to filter as before.
+- Labels for schedules: every field of the schedule form now says what it is for.
+- Simpler wording: Execute Sequence is now Run, and Execution Status is now Results.
+- Small fixes: the marker for resizing table columns is visible again, and row numbers are no longer cut off with the large font size.
