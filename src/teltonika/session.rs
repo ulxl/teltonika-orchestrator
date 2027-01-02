@@ -68,11 +68,16 @@ pub async fn ubus_read(client: &Client, base_url: &str, session_id: &str, cmd: &
 
 /// RutOS can answer HTTP 200 with `"success": false`, so the body is checked too.
 pub(super) async fn rest_result(sent: Result<reqwest::Response, reqwest::Error>) -> Result<(), UbusError> {
+    rest_data(sent).await.map(|_| ())
+}
+
+/// Like `rest_result`, but returns the `data` part of the answer.
+pub(super) async fn rest_data(sent: Result<reqwest::Response, reqwest::Error>) -> Result<Value, UbusError> {
     let res = sent.map_err(|e| UbusError::NoReply(e.without_url().to_string()))?;
     let status = res.status();
-    let body = res.json::<Value>().await.unwrap_or(Value::Null);
+    let mut body = res.json::<Value>().await.unwrap_or(Value::Null);
     if status.is_success() && body.get("success").and_then(|v| v.as_bool()) != Some(false) {
-        return Ok(());
+        return Ok(body.get_mut("data").map(Value::take).unwrap_or(Value::Null));
     }
     let reason = body.pointer("/errors/0/error").and_then(|v| v.as_str()).unwrap_or("");
     Err(UbusError::Failed(format!("REST HTTP {} {}", status.as_u16(), reason).trim().to_string()))
@@ -91,6 +96,10 @@ pub struct Session<'a> {
 impl Session<'_> {
     pub(super) async fn ubus(&self, cmd: &str, args: &[&str]) -> Result<String, UbusError> {
         ubus_exec(self.client, self.base_url, self.token, cmd, args, UBUS_ACTION_LIMIT).await
+    }
+
+    pub(super) async fn read(&self, path: &str) -> Result<Value, UbusError> {
+        rest_data(self.client.get(format!("{}{}", self.api_url, path)).bearer_auth(self.token).send().await).await
     }
 
     /// Serial number and MAC address, `None` where unavailable.

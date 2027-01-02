@@ -78,15 +78,6 @@ pub(super) async fn run_device_task(
         format!("https://{}:{}", host, port_num)
     };
 
-    if params.mode == "update_firmware" {
-        if !is_port_open(&host, port_num, 3000).await {
-            let _ = tx.send(format!("[ERROR] {} SSH port {} unreachable. Skipping.", target_item, port_num));
-            return failed(target_item, vec!["SSH Unreachable".to_string()]);
-        }
-        let timings = FirmwareTimings { settle: Duration::from_secs(20), back_online: Duration::from_secs(420) };
-        return execute_update_firmware(target_item, host, port_num, params, is_running, tx, timings).await;
-    }
-
     let mut port_active = is_port_open(&host, port_num, 1000).await;
     if !port_active && allows_port_fallback(&params.mode, explicit_port.is_some(), is_ap) {
         // Never port 80: the password would be sent without encryption.
@@ -148,6 +139,7 @@ pub(super) async fn run_device_task(
         "verify" => actions::verify(&action, target_item).await,
         "standardize" => actions::standardize(&action, target_item).await,
         "backup_config" => backup::backup_config(&action, target_item).await,
+        "update_firmware" => update_firmware(&action, target_item, &is_running, FirmwareTimings::default()).await,
         "restore_config" => backup::restore_config(&action, target_item).await,
         "bundle_check" => actions::bundle_check(&action, target_item).await,
         "check_wifi" => wifi_actions::check_wifi(&action, target_item).await,

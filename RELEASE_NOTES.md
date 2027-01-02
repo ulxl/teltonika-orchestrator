@@ -1,8 +1,9 @@
-New in v1.9.2
+New in v1.10.0
 
-- No SSH for everyday actions: password changes, backups and restores use only the web interface of the device, so its SSH port no longer matters for them. Only firmware updates still use SSH.
-- No unencrypted fallback: checks and data reads no longer try port 80 when the HTTPS ports are closed. If you enter port 80 yourself, the app asks first.
-- Password check: before a password change, the app warns when the new password misses a rule that many devices enforce.
-- Clear refusals: when a device refuses a new password, the app shows the reason and its rule.
+- Firmware updates without SSH: firmware is now uploaded, checked and installed through the web interface of the device. The app no longer uses SSH at all, so only the HTTPS port is needed.
+- Safer updates: the device must approve the file and confirm that it can keep its settings. Otherwise nothing is installed. Files for another device family are refused before the upload.
+- No needless uploads: devices that already run the version of the file are skipped, so "Retry Failed" never installs it twice. This needs the original file name.
+- New certificate after an update: some devices create a new certificate when they are updated. The app trusts it only if the device went offline for its own update and returns with the same serial number.
+- Clearer next step: when a device shows an unexpected certificate, the message names the button to click.
 
-Restoring a device needs a firmware with REST API. Older devices without it can still be backed up and get a new password.
+Firmware updates need a device with REST API. Very old firmware has to be updated once by hand.

@@ -146,7 +146,7 @@ pub(super) async fn login(
     if let Err(e) = &result {
         let _ = tx.send(match e {
             LoginError::Rejected => format!("[ERROR] {} All candidate passwords failed.", label),
-            LoginError::IdentityChanged => format!("[ERROR] {} The device shows another certificate than before, so no password was sent. If you replaced or reset it, trust the new identity.", label),
+            LoginError::IdentityChanged => format!("[ERROR] {} The device shows another certificate than before, so no password was sent. If you replaced, reset or updated it, click \"Trust New Identity\" below the results.", label),
             e => format!("[ERROR] {} {}.", label, e),
         });
     }

@@ -9,7 +9,6 @@ use tokio::sync::{broadcast, Mutex};
 use base64::Engine;
 
 use crate::identity::{self, Gate, LoginError};
-use crate::ssh::{self, SshHandle};
 use crate::targets::parse_target;
 
 mod actions;
@@ -54,6 +53,8 @@ pub struct JobParams {
     pub port: String,
     pub workers: usize,
     pub firmware_path: Option<String>,
+    /// The name of the firmware file as the user selected it.
+    pub firmware_name: Option<String>,
     pub backup_file_path: Option<String>,
 }
 

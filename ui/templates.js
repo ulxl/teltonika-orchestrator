@@ -51,11 +51,6 @@ async function loadTemplates() {
                 if (el) el.value = data.default_ap_port;
                 try { localStorage.setItem('teltonika_default_ap_port', data.default_ap_port); } catch (_) {}
             }
-            if (data.default_ssh_port) {
-                const el = document.getElementById('settingsSshPort');
-                if (el) el.value = data.default_ssh_port;
-                try { localStorage.setItem('teltonika_default_ssh_port', data.default_ssh_port); } catch (_) {}
-            }
             keepResults = data.keep_results || 0;
             showKeepResults();
             if (Array.isArray(data.bundle_ports) && data.bundle_ports.length > 0) bundlePorts = data.bundle_ports;

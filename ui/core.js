@@ -213,29 +213,9 @@ function onActionChange() {
     const userInput = document.getElementById('username');
     const portInput = document.getElementById('port');
 
-    if (isFirmware) {
-        userInput.value = 'root';
-        portInput.value = getSavedSshPort();
-        portInput.readOnly = false;
-        portInput.style.opacity = '1';
-    } else {
-        const cat = document.getElementById('tabAP').classList.contains('active') ? 'ap' : (document.getElementById('tabRouter').classList.contains('active') ? 'router' : 'general');
-        if (cat === 'ap') {
-            userInput.value = 'admin';
-            if (portInput.value === getSavedSshPort() || portInput.value === '822' || portInput.value === '22') {
-                portInput.value = getSavedApPort();
-            }
-            portInput.readOnly = false;
-            portInput.style.opacity = '1';
-        } else {
-            if (userInput.value === 'root') userInput.value = 'admin';
-            if (portInput.value === getSavedSshPort() || portInput.value === '822' || portInput.value === '22') {
-                portInput.value = getSavedRouterPort();
-            }
-            portInput.readOnly = false;
-            portInput.style.opacity = '1';
-        }
-    }
+    if (document.getElementById('tabAP').classList.contains('active')) userInput.value = 'admin';
+    portInput.readOnly = false;
+    portInput.style.opacity = '1';
 
     const isRestore = action === 'restore_config';
     const isStandardize = action === 'standardize';

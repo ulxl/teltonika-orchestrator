@@ -16,7 +16,7 @@ function confirmRiskyAction(action, ips, file) {
     const count = ips.length;
     const password = document.getElementById('standardPasswordInput').value.split(',').map(p => p.trim()).filter(Boolean)[0] || '';
     const question = {
-        update_firmware: `Update the firmware of ${count} device(s)?\n\nFile: ${file && file.name}\n\nThe devices restart and are offline for a few minutes.`,
+        update_firmware: `Update the firmware of ${count} device(s)?\n\nFile: ${file && file.name}\n\nThe devices keep their settings, restart and are offline for a few minutes.`,
         restore_config: `Restore this backup to ${count} device(s)?\n\nFile: ${file && file.name}\n\nTheir current configuration is replaced and they restart.`,
         standardize: `Change the admin password of ${count} device(s)?\n\nThe new password is the first one under Standard Admin Passwords.`
     }[action];
@@ -74,7 +74,7 @@ async function executeSequence(ipsToRun = null) {
 
     const file = (action === 'update_firmware' ? fileInput : backupInput).files[0];
     if (!confirmRiskyAction(action, ips, file)) return;
-    if (action !== 'update_firmware' && !isBundleAction() && !confirmPlainHttp(ips, document.getElementById('port').value)) return;
+    if (!isBundleAction() && !confirmPlainHttp(ips, document.getElementById('port').value)) return;
 
     const enableMacFilter = action === 'add_mac' && document.getElementById('enableMacFilter').checked;
     if (enableMacFilter && !confirm(t(`Turn on the MAC whitelist on ${ips.length} device(s)? Every Wi-Fi client that is not listed will be disconnected.`))) {
@@ -472,7 +472,7 @@ function showTrustButton() {
 async function trustChangedDevices() {
     const targets = changedDevices();
     const shown = targets.slice(0, 15).join('\n') + (targets.length > 15 ? t(`\n...and ${targets.length - 15} more`) : '');
-    if (!confirm(t(`These devices show another certificate or SSH key than before:\n\n${shown}\n\nThis is normal after a replacement, reset or restore. Otherwise another machine may be answering at this address and could receive your passwords.\n\nTrust the new identity?`))) return;
+    if (!confirm(t(`These devices show another certificate than before:\n\n${shown}\n\nThis is normal after a replacement, reset or restore. Otherwise another machine may be answering at this address and could receive your passwords.\n\nTrust the new identity?`))) return;
     try {
         const res = await apiFetch('/api/trust-devices', {
             method: 'POST',

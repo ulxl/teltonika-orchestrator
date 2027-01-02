@@ -84,10 +84,8 @@ function initSettings() {
 
         const rPort = localStorage.getItem('teltonika_default_router_port') || '443';
         const apPort = localStorage.getItem('teltonika_default_ap_port') || '443';
-        const sshPort = localStorage.getItem('teltonika_default_ssh_port') || '22';
         if (document.getElementById('settingsRouterPort')) document.getElementById('settingsRouterPort').value = rPort;
         if (document.getElementById('settingsApPort')) document.getElementById('settingsApPort').value = apPort;
-        if (document.getElementById('settingsSshPort')) document.getElementById('settingsSshPort').value = sshPort;
         if (document.getElementById('port')) document.getElementById('port').value = rPort;
     } catch (_) {}
 }
@@ -243,24 +241,12 @@ function getSavedApPort() {
     return '443';
 }
 
-function getSavedSshPort() {
-    const el = document.getElementById('settingsSshPort');
-    if (el && el.value) return el.value;
-    try {
-        const p = localStorage.getItem('teltonika_default_ssh_port');
-        if (p) return p;
-    } catch (_) {}
-    return '22';
-}
-
 function changeDefaultPorts() {
     const rPort = getSavedRouterPort();
     const apPort = getSavedApPort();
-    const sshPort = getSavedSshPort();
     try {
         localStorage.setItem('teltonika_default_router_port', rPort);
         localStorage.setItem('teltonika_default_ap_port', apPort);
-        localStorage.setItem('teltonika_default_ssh_port', sshPort);
     } catch (_) {}
     const isAP = document.getElementById('tabAP').classList.contains('active');
     const portInput = document.getElementById('port');
@@ -345,7 +331,6 @@ async function saveCurrentConfig() {
 
     const routerPort = parseInt(getSavedRouterPort()) || 443;
     const apPort = parseInt(getSavedApPort()) || 443;
-    const sshPort = parseInt(getSavedSshPort()) || 22;
 
     try {
         localStorage.setItem('teltonika_theme_pref', theme);
@@ -355,7 +340,6 @@ async function saveCurrentConfig() {
         localStorage.setItem('teltonika_workspace_dir', wsDir);
         localStorage.setItem('teltonika_default_router_port', routerPort);
         localStorage.setItem('teltonika_default_ap_port', apPort);
-        localStorage.setItem('teltonika_default_ssh_port', sshPort);
     } catch (_) {}
 
     const stdInput = document.getElementById('standardPasswordInput');
@@ -382,7 +366,6 @@ async function saveCurrentConfig() {
                 default_workers: workers,
                 default_router_port: routerPort,
                 default_ap_port: apPort,
-                default_ssh_port: sshPort,
                 bundle_ports: bundlePorts,
                 keep_results: keepResults
             })

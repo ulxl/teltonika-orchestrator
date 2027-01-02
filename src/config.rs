@@ -47,8 +47,6 @@ pub struct AppConfig {
     pub default_router_port: u16,
     #[serde(default = "default_port_443")]
     pub default_ap_port: u16,
-    #[serde(default = "default_port_22")]
-    pub default_ssh_port: u16,
     /// Forwarded ports of the devices behind one address, used by the bundle actions.
     #[serde(default = "default_bundle_ports")]
     pub bundle_ports: Vec<BundlePort>,
@@ -91,10 +89,6 @@ fn default_workers() -> usize {
 
 fn default_port_443() -> u16 {
     443
-}
-
-fn default_port_22() -> u16 {
-    22
 }
 
 fn default_bundle_ports() -> Vec<BundlePort> {
@@ -163,7 +157,6 @@ impl Default for AppConfig {
             suggested_workspace_dir: String::new(),
             default_router_port: 443,
             default_ap_port: 443,
-            default_ssh_port: 22,
             bundle_ports: default_bundle_ports(),
             keep_results: 0,
             notice: String::new(),

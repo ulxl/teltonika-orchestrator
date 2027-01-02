@@ -6,7 +6,6 @@ pub mod job;
 pub mod schedule;
 pub mod secret;
 pub mod server;
-pub mod ssh;
 pub mod targets;
 pub mod teltonika;
 pub mod updater;

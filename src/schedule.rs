@@ -202,6 +202,7 @@ fn build_params(schedule: &Schedule, cfg: &AppConfig) -> Result<JobParams, Strin
         port: schedule.port.clone(),
         workers: cfg.default_workers.clamp(1, 50),
         firmware_path: None,
+        firmware_name: None,
         backup_file_path: None,
     })
 }

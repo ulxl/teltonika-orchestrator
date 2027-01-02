@@ -1,11 +1,9 @@
-//! Runs the engine against a fake device (HTTP and SSH on localhost).
+//! Runs the engine against a fake device (HTTP on localhost).
 use super::backup::restore_backup;
 use super::*;
 use axum::extract::State as AxState;
 use axum::http::Uri;
 use axum::Json;
-use russh::server::{Auth, ChannelOpenHandle, Msg, Session as ServerSession};
-use russh::{Channel, ChannelId};
 use sha2::Digest;
 use std::sync::Mutex as StdMutex;
 
@@ -21,14 +19,13 @@ struct Device {
     put_success: bool,
     /// Part of the address of a restore step that the device refuses.
     refused_step: &'static str,
-    image_test_exit: u32,
-    corrupt_upload: bool,
+    /// Differences from the answer of a device that approves the firmware file.
+    image_answer: Value,
     reboots_after_flash: bool,
+    login_after_flash: bool,
     version: String,
     uptime: f64,
-    file: Vec<u8>,
     log: Vec<String>,
-    host_key: russh::keys::PrivateKey,
     login_status: Option<u16>,
 }
 
@@ -46,21 +43,20 @@ fn device() -> Device {
         interfaces: json!([]),
         put_success: true,
         refused_step: "-",
-        image_test_exit: 0,
-        corrupt_upload: false,
+        image_answer: json!({}),
         reboots_after_flash: true,
-        version: "FW_OLD".into(),
+        login_after_flash: true,
+        version: "RUT2M_R_00.07.05.4".into(),
         uptime: 99999.0,
-        file: Vec::new(),
         log: Vec::new(),
-        host_key: test_key(),
         login_status: None,
     }
 }
 
 async fn http(AxState(dev): AxState<Shared>, method: axum::http::Method, uri: Uri, body: axum::body::Bytes) -> (axum::http::StatusCode, Json<Value>) {
     let mut d = dev.lock().unwrap();
-    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let raw = body;
+    let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
     let path = uri.path();
     if let (Some(code), Some("/api/login" | "/login" | "/ubus")) = (d.login_status, Some(uri.path())) {
         d.log.push(format!("login {}", path));
@@ -98,121 +94,46 @@ async fn http(AxState(dev): AxState<Shared>, method: axum::http::Method, uri: Ur
         "/api/backup/actions/upload" | "/api/backup/actions/apply" if !path.ends_with(d.refused_step) => reply(200, json!({"success": true})),
         "/api/wireless/interfaces/config" => reply(200, json!({"data": d.interfaces})),
         p if p.starts_with("/api/wireless/interfaces/config/") => reply(200, json!({"success": d.put_success})),
-        _ => reply(404, json!({})),
-    }
-}
-
-struct SshMock {
-    dev: Shared,
-    receiving: bool,
-}
-
-impl russh::server::Handler for SshMock {
-    type Error = russh::Error;
-
-    async fn auth_password(&mut self, _: &str, password: &str) -> Result<Auth, Self::Error> {
-        let ok = self.dev.lock().unwrap().password == password;
-        Ok(if ok { Auth::Accept } else { Auth::reject() })
-    }
-
-    async fn channel_open_session(&mut self, _: Channel<Msg>, reply: ChannelOpenHandle, _: &mut ServerSession) -> Result<(), Self::Error> {
-        reply.accept().await;
-        Ok(())
-    }
-
-    async fn data(&mut self, _: ChannelId, data: &[u8], _: &mut ServerSession) -> Result<(), Self::Error> {
-        self.dev.lock().unwrap().file.extend_from_slice(data);
-        Ok(())
-    }
-
-    async fn channel_eof(&mut self, id: ChannelId, session: &mut ServerSession) -> Result<(), Self::Error> {
-        if std::mem::take(&mut self.receiving) {
-            session.exit_status_request(id, 0)?;
-            session.close(id)?;
+        "/api/firmware/device/status" if d.version.is_empty() => reply(404, json!({"success": false})),
+        "/api/firmware/device/status" => reply(200, json!({"success": true, "data": {"version": d.version}})),
+        "/api/system/device/usage/status" => reply(200, json!({"success": true, "data": {"uptime": d.uptime.to_string()}})),
+        "/api/firmware/actions/upload_device_firmware" => {
+            let start = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            let end = raw.windows(4).rposition(|w| w == b"\r\n--").unwrap();
+            assert!(String::from_utf8_lossy(&raw[..start]).contains("name=\"file\""));
+            let sha: String = sha2::Sha256::digest(&raw[start..end]).iter().map(|b| format!("{:02x}", b)).collect();
+            let mut data = json!({"valid": "1", "hw_support": "1", "authorized": "1", "allow_backup": "1", "sha256": sha, "fw_version": "RUT2M_R_00.07.22.1"});
+            data.as_object_mut().unwrap().extend(d.image_answer.as_object().unwrap().clone());
+            reply(200, json!({"success": true, "data": data}))
         }
-        Ok(())
-    }
-
-    async fn exec_request(&mut self, id: ChannelId, data: &[u8], session: &mut ServerSession) -> Result<(), Self::Error> {
-        let cmd = String::from_utf8_lossy(data).to_string();
-        session.channel_success(id)?;
-        let mut d = self.dev.lock().unwrap();
-        d.log.push(format!("ssh {}", cmd));
-        if cmd.starts_with("cat > ") {
-            d.file.clear();
-            self.receiving = true;
-            return Ok(());
-        }
-        let (code, out) = if cmd.starts_with("wc -c") {
-            (0, d.file.len().to_string())
-        } else if cmd.starts_with("sha256sum") {
-            let mut bytes = d.file.clone();
-            if d.corrupt_upload {
-                bytes[0] ^= 1;
-            }
-            (0, sha2::Sha256::digest(&bytes).iter().map(|b| format!("{:02x}", b)).collect::<String>() + "  /tmp/firmware.bin")
-        } else if cmd == "cat /etc/version" {
-            (0, d.version.clone())
-        } else if cmd == "cat /proc/uptime" {
-            (0, format!("{} 1.0", d.uptime))
-        } else if cmd.starts_with("sysupgrade -T") {
-            (d.image_test_exit, "Invalid image type".to_string())
-        } else if cmd.starts_with("sysupgrade /tmp") {
+        "/api/firmware/actions/delete_device_firmware" => reply(200, json!({"success": true})),
+        "/api/firmware/actions/upgrade" => {
             if d.reboots_after_flash {
-                d.version = "FW_NEW".into();
+                d.version = "RUT2M_R_00.07.22.1".into();
                 d.uptime = 0.0;
             }
-            (0, String::new())
-        } else if cmd.contains("| passwd") {
-            if !d.ignore_passwd {
-                d.password = "new".into();
+            if !d.login_after_flash {
+                d.password = "factory".into();
             }
-            (0, String::new())
-        } else {
-            (0, String::new())
-        };
-        session.data(id, out.into_bytes())?;
-        session.exit_status_request(id, code)?;
-        session.close(id)?;
-        Ok(())
+            reply(200, json!({"success": true}))
+        }
+        _ => reply(404, json!({})),
     }
-}
-
-fn test_key() -> russh::keys::PrivateKey {
-    russh::keys::ssh_key::private::Ed25519Keypair::from_seed(&rand::random()).into()
 }
 
 fn test_client() -> Client {
     create_http_client(&Gate::https("test.invalid", 1)).unwrap()
 }
 
-/// Starts the fake device and returns its web address and SSH port.
-async fn start(dev: Device) -> (Shared, String, u16) {
+/// Starts the fake device and returns its web address.
+async fn start(dev: Device) -> (Shared, String) {
     let dev = Arc::new(StdMutex::new(dev));
     let web = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", web.local_addr().unwrap());
-    let app = axum::Router::new().fallback(http).with_state(dev.clone());
+    let app = axum::Router::new().fallback(http).layer(axum::extract::DefaultBodyLimit::disable()).with_state(dev.clone());
     tokio::spawn(async move { axum::serve(web, app).await.unwrap() });
 
-    let ssh = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let ssh_port = ssh.local_addr().unwrap().port();
-    let shared = dev.clone();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = ssh.accept().await {
-            let handler = SshMock { dev: shared.clone(), receiving: false };
-            let key = shared.lock().unwrap().host_key.clone();
-            let mut config = russh::server::Config::default();
-            config.keys = vec![key];
-            config.auth_rejection_time = Duration::ZERO;
-            let config = Arc::new(config);
-            tokio::spawn(async move {
-                if let Ok(running) = russh::server::run_stream(config, stream, handler).await {
-                    let _ = running.await;
-                }
-            });
-        }
-    });
-    (dev, base, ssh_port)
+    (dev, base)
 }
 
 macro_rules! session {
@@ -239,6 +160,7 @@ fn job(mode: &str, port: String) -> JobParams {
         port,
         workers: 1,
         firmware_path: None,
+        firmware_name: None,
         backup_file_path: None,
     }
 }
@@ -291,18 +213,18 @@ const WIRELESS: &str = "config wifi-device 'radio0'\n\toption mode 'x'\n\nconfig
 async fn add_mac_over_ubus_touches_only_active_whitelists() {
     let client = test_client();
     let macs = vec!["AA:BB:CC:DD:EE:FF".to_string()];
-    let (dev, base, _) = start(Device { wireless: WIRELESS.into(), ..device() }).await;
+    let (dev, base) = start(Device { wireless: WIRELESS.into(), ..device() }).await;
     let msg = add_macs(&session!(client, &base, true), &macs, false).await.unwrap();
     assert!(msg.starts_with("Updated 1 SSIDs, 2 skipped"), "{}", msg);
     assert!(logged(&dev, "add_list wireless.@wifi-iface[1].maclist=AA:BB:CC:DD:EE:FF"));
     assert!(logged(&dev, "uci commit"));
     assert!(!logged(&dev, "macfilter") && !logged(&dev, "iface[0]") && !logged(&dev, "iface[2]"));
 
-    let (dev, base, _) = start(Device { wireless: WIRELESS.into(), ubus_code: 0, ..device() }).await;
+    let (dev, base) = start(Device { wireless: WIRELESS.into(), ubus_code: 0, ..device() }).await;
     add_macs(&session!(client, &base, true), &macs, true).await.unwrap();
     assert!(logged(&dev, "set wireless.@wifi-iface[0].macfilter=allow") && !logged(&dev, "iface[2]"));
 
-    let (_, base, _) = start(Device { wireless: WIRELESS.into(), ubus_code: 1, ..device() }).await;
+    let (_, base) = start(Device { wireless: WIRELESS.into(), ubus_code: 1, ..device() }).await;
     assert!(add_macs(&session!(client, &base, true), &macs, false).await.is_err());
 }
 
@@ -314,21 +236,21 @@ async fn add_mac_over_rest_reports_partial_and_refused_updates() {
         {"id": "1", "ssid": "Staff", "mode": "ap", "macfilter": "allow", "maclist": ["00:00:00:00:00:01"]},
         {"id": "2", "ssid": "Guest", "mode": "ap", "macfilter": "deny", "maclist": []}
     ]);
-    let (dev, base, _) = start(Device { interfaces: interfaces.clone(), ..device() }).await;
+    let (dev, base) = start(Device { interfaces: interfaces.clone(), ..device() }).await;
     add_macs(&session!(client, &base, false), &macs, false).await.unwrap();
     assert!(logged(&dev, "00:00:00:00:00:01") && logged(&dev, "AA:BB:CC:DD:EE:FF") && !logged(&dev, "config/2"));
 
-    let (_, base, _) = start(Device { interfaces, put_success: false, ..device() }).await;
+    let (_, base) = start(Device { interfaces, put_success: false, ..device() }).await;
     assert!(add_macs(&session!(client, &base, false), &macs, false).await.is_err());
 
-    let (_, base, _) = start(device()).await;
+    let (_, base) = start(device()).await;
     assert!(add_macs(&session!(client, &base, false), &macs, false).await.unwrap_err().contains("No SSID"));
 }
 
 #[tokio::test]
 async fn ubus_failures_are_errors() {
     let client = test_client();
-    let (_, base, _) = start(Device { ubus_code: 1, ..device() }).await;
+    let (_, base) = start(Device { ubus_code: 1, ..device() }).await;
     let s = session!(client, &base, true);
     assert!(matches!(s.ubus("reboot", &[]).await, Err(UbusError::Failed(_))));
     assert!(send_reboot(&s, 1).await.is_err());
@@ -346,7 +268,7 @@ async fn password_change_needs_a_working_login() {
         (false, false, Err("refused the password change: REST HTTP 422 nope")),
         (true, true, Err("Not confirmed")), // accepted but not applied
     ] {
-        let (dev, base, _) = start(Device { rest_password_change: rest_works, ignore_passwd: ignored, ..device() }).await;
+        let (dev, base) = start(Device { rest_password_change: rest_works, ignore_passwd: ignored, ..device() }).await;
         let res = standardize_password(&session!(client, &base, false), "admin", "old", "new", &tx, "x").await;
         match expected {
             Ok(()) => assert!(res.is_ok() && dev.lock().unwrap().password == "new", "{:?}", res),
@@ -360,7 +282,7 @@ async fn too_simple_passwords_are_explained() {
     let client = test_client();
     let tx = broadcast::channel(64).0;
     let rule = "A password of minimum 8 characters and maximum 4094 characters, at least one uppercase letter, one lowercase letter, one number, one special character is accepted.";
-    let (dev, base, _) = start(Device { rest_password_change: false, refusal: rule, ..device() }).await;
+    let (dev, base) = start(Device { rest_password_change: false, refusal: rule, ..device() }).await;
     let error = standardize_password(&session!(client, &base, false), "admin", "old", "new", &tx, "x").await.unwrap_err();
     assert_eq!(error, format!("The device refused the new password, so nothing was changed. {}", rule));
     assert_eq!(dev.lock().unwrap().password, "old");
@@ -378,7 +300,7 @@ async fn restore_checks_file_and_every_step() {
         (&gz[..], "-", true, Err("needs a newer firmware"), false),
         (b"PK zip file, not a backup", "-", false, Err("not a valid"), false),
     ] {
-        let (dev, base, _) = start(Device { refused_step, ..device() }).await;
+        let (dev, base) = start(Device { refused_step, ..device() }).await;
         let res = restore_backup(&session!(client, &base, is_ubus), file).await;
         match expected {
             Ok(text) => assert!(res.as_ref().unwrap().contains(text), "{:?}", res),
@@ -393,26 +315,67 @@ async fn firmware_success_requires_a_confirmed_reboot() {
     let image: Vec<u8> = (0..3_000_000u32).map(|i| i as u8).collect();
     let path = std::env::temp_dir().join(format!("teltonika_fw_test_{}.bin", std::process::id()));
     std::fs::write(&path, &image).unwrap();
-    let ok = || device();
+    let ok = device;
+    let name = "RUT2M_R_00.07.22.1_WEBUI.bin";
     let cases = [
-        (ok(), "Success", "FW_OLD -> FW_NEW", true),
-        (Device { image_test_exit: 1, ..ok() }, "Failed", "rejected this firmware", false),
-        (Device { corrupt_upload: true, ..ok() }, "Failed", "checksum mismatch", false),
-        (Device { reboots_after_flash: false, ..ok() }, "Failed", "did not reboot", true),
+        (ok(), name, "Success", "RUT2M_R_00.07.05.4 -> RUT2M_R_00.07.22.1", true, true),
+        (Device { image_answer: json!({"valid": "0", "message_code": "7"}), ..ok() }, name, "Failed", "rejected this firmware file. Not flashed: code 7", true, false),
+        (Device { image_answer: json!({"sha256": "00"}), ..ok() }, name, "Failed", "checksum mismatch", true, false),
+        (Device { image_answer: json!({"allow_backup": "0"}), ..ok() }, name, "Failed", "cannot keep its settings", true, false),
+        (ok(), "RUT2M_R_00.07.05.4_WEBUI.bin", "Success", "Already runs", false, false),
+        (ok(), "RUT2_R_00.07.06.21_WEBUI.bin", "Failed", "is for RUT2, but the device runs RUT2M", false, false),
+        (Device { version: String::new(), ..ok() }, name, "Failed", "does not support firmware updates", false, false),
+        (Device { reboots_after_flash: false, ..ok() }, name, "Failed", "did not reboot", true, true),
+        (Device { login_after_flash: false, ..ok() }, name, "Failed", "refuses the password", true, true),
     ];
-    let runs = cases.map(|(dev, status, text, flashed)| {
+    let runs = cases.map(|(dev, name, status, text, uploaded, flashed)| {
         let path = path.to_string_lossy().to_string();
         async move {
-            let (dev, _, port) = start(dev).await;
-            let params = JobParams { firmware_path: Some(path), username: "root".into(), ..job("update_firmware", port.to_string()) };
-            let timings = FirmwareTimings { settle: Duration::ZERO, back_online: Duration::from_secs(4) };
-            let rec = execute_update_firmware("x".into(), "127.0.0.1".into(), port, Arc::new(params), Arc::new(AtomicBool::new(true)), broadcast::channel(256).0, timings).await;
+            let (dev, base) = start(dev).await;
+            let port = base.rsplit(':').next().unwrap().parse().unwrap();
+            let client = test_client();
+            let session = session!(client, &base, false);
+            let params = JobParams { firmware_path: Some(path), firmware_name: Some(name.into()), ..job("update_firmware", "443".into()) };
+            let tx = broadcast::channel(256).0;
+            let action = Action { session: &session, params: &params, tx: &tx, password: "old", port };
+            let timings = FirmwareTimings { settle: Duration::ZERO, back_online: Duration::from_secs(4), poll: Duration::from_millis(200) };
+            let rec = update_firmware(&action, "x".into(), &AtomicBool::new(true), timings).await;
             assert_eq!(rec.status, status, "{:?}", rec.details);
             assert!(rec.details[1].contains(text), "{:?}", rec.details);
-            assert_eq!(logged(&dev, "ssh sysupgrade /tmp"), flashed);
+            assert_eq!(logged(&dev, "upload_device_firmware"), uploaded, "{}", text);
+            assert_eq!(logged(&dev, r#"actions/upgrade {"data":{"keep_settings":"1"}}"#), flashed, "{}", text);
+            assert_eq!(logged(&dev, "delete_device_firmware"), uploaded && !flashed, "{}", text);
         }
     });
     futures::future::join_all(runs).await;
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A cancel during the upload must leave the device as it was.
+#[tokio::test]
+async fn cancelled_firmware_upload_changes_nothing() {
+    let path = std::env::temp_dir().join(format!("teltonika_fw_cancel_{}.bin", std::process::id()));
+    std::fs::write(&path, vec![1u8; 20_000_000]).unwrap();
+    // Answers the version, then never reads the upload.
+    let web = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", web.local_addr().unwrap());
+    let app = axum::Router::new()
+        .route("/api/firmware/device/status", axum::routing::get(|| async { Json(json!({"data": {"version": "RUT2M_R_00.07.05.4"}})) }))
+        .route("/api/firmware/actions/upload_device_firmware", axum::routing::post(|_: axum::extract::Request| std::future::pending::<()>()));
+    tokio::spawn(async move { axum::serve(web, app).await.unwrap() });
+    let client = test_client();
+    let session = session!(client, &base, false);
+    let params = JobParams { firmware_path: Some(path.to_string_lossy().to_string()), ..job("update_firmware", "443".into()) };
+    let tx = broadcast::channel(256).0;
+    let action = Action { session: &session, params: &params, tx: &tx, password: "old", port: 1 };
+    let running = AtomicBool::new(true);
+    let cancel = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        running.store(false, Ordering::Relaxed);
+    };
+    let run = update_firmware(&action, "x".into(), &running, FirmwareTimings::default());
+    let (rec, _) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run, cancel) }).await.expect("cancel took too long");
+    assert_eq!(rec.details[1], "Cancelled before flashing. Device unchanged");
     let _ = std::fs::remove_file(&path);
 }
 
@@ -467,25 +430,13 @@ async fn login_failures_name_the_real_cause() {
     assert!(accepted.load(Ordering::SeqCst) <= 3);
 
     let client = test_client();
-    let (_, base, _) = start(device()).await;
+    let (_, base) = start(device()).await;
     assert_eq!(try_login(&client, &base, "admin", "bad", &tx, "x").await.err(), Some(LoginError::Rejected));
-    let (dev, base, _) = start(Device { login_status: Some(404), ..device() }).await;
+    let (dev, base) = start(Device { login_status: Some(404), ..device() }).await;
     let gate = Gate::https("test.invalid", 2);
     let res = login(&client, &gate, &base, "admin", &["a".into(), "b".into()], &AtomicBool::new(true), &tx, "x").await;
     assert_eq!(res.err(), Some(LoginError::Unsupported("HTTP 404".into())));
     assert_eq!(dev.lock().unwrap().log.len(), 3, "the second password must not be sent");
-}
-
-#[tokio::test]
-async fn changed_ssh_key_stops_before_the_password() {
-    let (dev, _, port) = start(device()).await;
-    let connect = |password: &'static str| ssh::connect("127.0.0.1", port, &["root"], password);
-    assert_eq!(connect("bad").await.err(), Some(LoginError::Rejected));
-    assert!(connect("old").await.is_ok());
-    dev.lock().unwrap().host_key = test_key();
-    assert_eq!(connect("old").await.err(), Some(LoginError::IdentityChanged));
-    assert_eq!(identity::trust_changed(&[("127.0.0.1".into(), Some(1))]), Ok(1));
-    assert!(connect("old").await.is_ok());
 }
 
 #[derive(Debug)]

@@ -1,4 +1,4 @@
-//! Remembers the HTTPS certificate and SSH key of every device after its first login.
+//! Remembers the HTTPS certificate of every device after its first login.
 //! A later change stops the login before any password is sent.
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
@@ -16,7 +16,7 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 pub enum LoginError {
     Rejected,
     NoAnswer(String),
-    /// The device showed another certificate or key than before. No password was sent.
+    /// The device showed another certificate than before. No password was sent.
     IdentityChanged,
     Unsupported(String),
 }
@@ -94,7 +94,7 @@ fn save(known: &Known) -> Result<(), String> {
 fn belongs_to(key: &str, host: &str, port: Option<u16>) -> bool {
     let Some((kind, address)) = key.split_once(' ') else { return false };
     let Some((key_host, key_port)) = address.rsplit_once(':') else { return false };
-    key_host.eq_ignore_ascii_case(host) && (kind == "ssh" || port.is_none_or(|p| p.to_string() == key_port))
+    key_host.eq_ignore_ascii_case(host) && kind == "https" && port.is_none_or(|p| p.to_string() == key_port)
 }
 
 /// Accepts the new identities that these devices showed. Returns how many were accepted.
@@ -110,7 +110,7 @@ pub fn trust_changed(targets: &[(String, Option<u16>)]) -> Result<usize, String>
     Ok(keys.len())
 }
 
-/// For actions that replace the device's certificate and keys on purpose, such as a restore.
+/// For actions that replace the device's certificate on purpose, such as a restore.
 pub fn forget(host: &str, port: Option<u16>) -> Result<(), String> {
     let _registry = lock_registry();
     let mut known = load()?;
@@ -128,43 +128,54 @@ pub struct Gate {
 }
 
 impl Gate {
-    fn new(kind: &str, host: &str, port: u16) -> Arc<Gate> {
-        let key = format!("{} {}:{}", kind, host.to_ascii_lowercase(), port);
+    fn key(host: &str, port: u16) -> String {
+        format!("https {}:{}", host.to_ascii_lowercase(), port)
+    }
+
+    pub fn https(host: &str, port: u16) -> Arc<Gate> {
+        let key = Self::key(host, port);
         let _registry = lock_registry();
         let expected = load().map(|mut known| known.remove(&key));
         Arc::new(Gate { key, expected, seen: Mutex::new(None) })
     }
 
-    pub fn https(host: &str, port: u16) -> Arc<Gate> {
-        Self::new("https", host, port)
+    /// Accepts only the changed certificate that this device just showed. Use it solely after an
+    /// update by this app, and call `replace_known` only once the serial number has been compared.
+    pub fn after_update(host: &str, port: u16) -> Option<Arc<Gate>> {
+        let key = Self::key(host, port);
+        let shown = lock_registry().changed.get(&key).filter(|shown| shown.proven).cloned()?;
+        Some(Arc::new(Gate { key, expected: Ok(Some(shown)), seen: Mutex::new(None) }))
     }
 
-    pub fn ssh(host: &str, port: u16) -> Arc<Gate> {
-        Self::new("ssh", host, port)
+    /// Saves the certificate of this gate in place of the old one.
+    pub fn replace_known(&self) -> Result<(), String> {
+        let Ok(Some(new)) = &self.expected else { return Ok(()) };
+        let mut registry = lock_registry();
+        let mut known = load()?;
+        known.insert(self.key.clone(), new.clone());
+        save(&known)?;
+        registry.changed.remove(&self.key);
+        Ok(())
     }
 
     /// `false` means the connection must be closed before any password is sent.
     pub fn accept(&self, fingerprint: String, proven: bool) -> bool {
         let since = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let shown = Identity { fingerprint, proven, since };
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        let same = |old: &Identity| old.fingerprint == shown.fingerprint && (proven || !old.proven);
         let ok = match &self.expected {
-            Ok(Some(old)) => old.fingerprint == shown.fingerprint && (proven || !old.proven),
-            Ok(None) => true,
+            Ok(Some(old)) => same(old),
+            // A new device must keep the certificate of its first connection.
+            Ok(None) => seen.as_ref().is_none_or(same),
             Err(_) => false,
         };
         if ok {
-            *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(shown);
+            *seen = Some(shown);
         } else if self.expected.is_ok() {
             lock_registry().changed.insert(self.key.clone(), shown);
         }
         ok
-    }
-
-    pub fn refusal(&self) -> LoginError {
-        match &self.expected {
-            Err(e) => LoginError::Unsupported(e.clone()),
-            Ok(_) => LoginError::IdentityChanged,
-        }
     }
 
     /// Call after a successful login: only then is this known to be the right device.
@@ -258,17 +269,28 @@ mod tests {
         // Not remembered without a login.
         assert!(gate(8443).accept("b".into(), true));
         first.remember().unwrap();
+        assert!(!first.accept("b".into(), true), "a new device changed during its first operation");
 
         assert!(gate(8443).accept("a".into(), true));
         assert!(!gate(8443).accept("a".into(), false), "a copied certificate without its key");
         assert!(!gate(8443).accept("b".into(), true));
-        assert_eq!(gate(8443).refusal(), LoginError::IdentityChanged);
         assert!(gate(9443).accept("b".into(), true), "another port is another device");
 
         let target = |port| vec![("192.0.2.1".to_string(), port)];
         assert_eq!(trust_changed(&target(Some(9443))), Ok(0));
         assert_eq!(trust_changed(&target(Some(8443))), Ok(1));
         assert!(gate(8443).accept("b".into(), true) && !gate(8443).accept("a".into(), true));
+
+        // After an own update, only the certificate that was shown is accepted, and saved on request.
+        assert!(Gate::after_update("192.0.2.1", 8443).is_some() && Gate::after_update("192.0.2.1", 9443).is_none());
+        gate(8443).accept("d".into(), false);
+        assert!(Gate::after_update("192.0.2.1", 8443).is_none(), "not proven");
+        gate(8443).accept("d".into(), true);
+        let updated = Gate::after_update("192.0.2.1", 8443).unwrap();
+        assert!(!updated.accept("x".into(), true) && updated.accept("d".into(), true));
+        assert!(!gate(8443).accept("d".into(), true), "not saved yet");
+        updated.replace_known().unwrap();
+        assert!(gate(8443).accept("d".into(), true));
 
         forget("192.0.2.1", Some(8443)).unwrap();
         assert!(gate(8443).accept("c".into(), true));

@@ -257,6 +257,7 @@ async fn start_job(
     let mut is_retry = false;
     let mut enable_mac_filter = false;
     let mut firmware_file: Option<JobFile> = None;
+    let mut firmware_name: Option<String> = None;
     let mut backup_file: Option<JobFile> = None;
     let mut standard_password_override: Option<String> = None;
 
@@ -285,6 +286,7 @@ async fn start_job(
         } else if name == "enable_mac_filter" {
             enable_mac_filter = field.text().await.unwrap_or_default() == "true";
         } else if name == "firmware_file" {
+            firmware_name = field.file_name().map(str::to_string);
             firmware_file = store_upload(field, "firmware.bin").await?;
         } else if name == "backup_file" {
             backup_file = store_upload(field, "backup.tar.gz").await?;
@@ -296,16 +298,8 @@ async fn start_job(
         }
     }
 
-    if mode == "update_firmware" {
-        if username.trim().is_empty() || username == "admin" {
-            username = "root".to_string();
-        }
-        if port.trim().is_empty() || port == "443" || port == "8443" {
-            port = "22".to_string();
-        }
-        if firmware_file.is_none() {
-            return Err(error(400, "Select a firmware file first."));
-        }
+    if mode == "update_firmware" && firmware_file.is_none() {
+        return Err(error(400, "Select a firmware file first."));
     } else if mode == "restore_config" && backup_file.is_none() {
         return Err(error(400, "Select a backup file first."));
     }
@@ -379,6 +373,7 @@ async fn start_job(
         port,
         workers,
         firmware_path: firmware_file.as_ref().map(|f| f.path().to_string_lossy().to_string()),
+        firmware_name,
         backup_file_path: backup_file.as_ref().map(|f| f.path().to_string_lossy().to_string()),
     });
 
@@ -436,7 +431,7 @@ struct TrustPayload {
     targets: Vec<String>,
 }
 
-/// Accepts the certificates and SSH keys that these devices showed in this session.
+/// Accepts the certificates that these devices showed in this session.
 async fn trust_devices(Json(payload): Json<TrustPayload>) -> Result<Json<serde_json::Value>, Response> {
     let targets = payload.targets.iter().map(|t| parse_target(t)).collect::<Result<Vec<_>, _>>().map_err(|e| error(400, &e))?;
     let trusted = crate::identity::trust_changed(&targets).map_err(|e| error(500, &e))?;

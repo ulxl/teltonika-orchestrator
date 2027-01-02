@@ -27,7 +27,7 @@ Later versions are installed from **Settings > Check for Updates**.
 
 - **Passwords**: check admin passwords, or set one standard password and confirm it with a new login.
 - **Backup and restore**: save and restore device configurations (`.tar.gz`).
-- **Firmware updates**: upload over SSH, verify the file before flashing and confirm the new version after the reboot.
+- **Firmware updates**: upload through the web interface, let the device check the file before flashing and confirm the new version after the reboot.
 - **Device data**: firmware, serial, MAC, IMEI, ICCID, IMSI, operator and signal values.
 - **Access points**: read SSIDs, Wi-Fi keys and MAC whitelists, and add MAC addresses to active whitelists.
 - **RMS**: reconnect devices and export a CSV for bulk import.
@@ -38,29 +38,23 @@ Later versions are installed from **Settings > Check for Updates**.
 
 ## Security
 
-- The app remembers the certificate and SSH key of each device. If they change, no password is sent until you trust the new identity.
+- The app remembers the certificate of each device. If it changes, no password is sent until you trust the new identity. The only exception is a firmware update by the app itself, where the serial number is compared instead.
 - Updates are installed only with a valid signature for that exact version.
 - Firmware updates, restores and password changes ask for confirmation first.
 - No passwords are built in. Your passwords and device lists stay on your computer and are sent only to your devices.
 - Saved passwords are encrypted for your Windows account. Excel results can contain passwords as readable text, so keep the workspace folder private.
 
-## What's New in v1.9
+## What's New in v1.10
 
-- **No SSH for everyday actions** (v1.9.2): password changes, backups and restores use only the web interface. Only firmware updates still need the SSH port.
-- **No unencrypted fallback** (v1.9.2): passwords are never sent over port 80 unless you choose that port and confirm it.
-- **Password check** (v1.9.2): the app warns about passwords that devices are likely to refuse, and explains a refusal.
-- **Improved Indonesian** (v1.9.1): clearer wording in every menu, message and log. It is correct without being stiff, and technical terms that are better known in English stay in English.
-- **History**: open past results from the new History button, including Excel files of older versions, without leaving the app.
-- **Confirmation where it matters**: firmware updates, restores and password changes show the devices and file first. Checks and backups still start at once.
-- **Encrypted passwords**: saved passwords are encrypted for your Windows account. Existing ones are converted at the first start, and templates are edited as before.
-- **Reliable status**: if the live log is interrupted or the page is reloaded, the app reconnects and shows the real progress and results.
-- **Automatic clean-up**: choose how many Excel results to keep in Settings. The default keeps all of them, and device backups are never deleted.
+- **Firmware updates without SSH**: everything now works through the web interface, so only the HTTPS port is needed.
+- **Safer updates**: nothing is installed unless the device approves the file and can keep its settings.
+- **No needless uploads**: devices that already run the version of the file are skipped.
 
 See the [changelog](CHANGELOG.md) for all versions.
 
 ## For Developers
 
-Built with Rust, Tokio, Axum and Wry (WebView2). A local web server shows the page inside the app window and streams live results to it. Devices are reached through the RutOS REST API, or UBUS JSON-RPC on older firmware. Firmware updates use SSH.
+Built with Rust, Tokio, Axum and Wry (WebView2). A local web server shows the page inside the app window and streams live results to it. Devices are reached through the RutOS REST API, or UBUS JSON-RPC on older firmware.
 
 ```powershell
 git clone https://github.com/ulxl/teltonika-orchestrator.git
@@ -78,11 +72,11 @@ The app is written to `target/release/teltonika-orchestrator.exe`. Run the check
 The default workspace is `%USERPROFILE%/Documents/teltonika-orchestrator`.
 
 - `config/templates.json`: settings and password templates, with encrypted passwords
-- `config/known_devices.json`: remembered certificates and SSH keys
+- `config/known_devices.json`: remembered certificates
 - `config/schedules.json`: schedules
 - `results/`: Excel reports and backups
 
-Default ports are 443 for routers and access points, 22 for SSH, and 6443, 8443 and 9443 for bundles. All can be changed in Settings.
+Default ports are 443 for routers and access points, and 6443, 8443 and 9443 for bundles. All can be changed in Settings.
 
 ### Project structure
 
@@ -98,14 +92,13 @@ Default ports are 443 for routers and access points, 22 for SSH, and 6443, 8443 
 │   ├── config.rs          # Workspace and configuration lifecycle management
 │   ├── excel.rs           # Excel file writer
 │   ├── history.rs         # Lists, shows and cleans up past Excel results
-│   ├── identity.rs        # Known certificates and SSH keys of devices
+│   ├── identity.rs        # Known certificates of devices
 │   ├── job.rs             # Single-job control and temporary upload files
 │   ├── lib.rs             # Module definitions
 │   ├── main.rs            # Application entrypoint & Wry WebView2 window
 │   ├── schedule.rs        # Scheduled operations
 │   ├── secret.rs          # Encrypts saved passwords with Windows DPAPI
 │   ├── server.rs          # Axum HTTP routes, SSE streaming & API handlers
-│   ├── ssh.rs             # SSH commands and uploads with exit status checks
 │   ├── targets.rs         # Address, port and duplicate checks of the device list
 │   ├── teltonika/         # Automation engine, one file per part of a job
 │   └── updater.rs         # Version check, signature check & in-place update
