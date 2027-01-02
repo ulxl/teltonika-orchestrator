@@ -104,6 +104,7 @@ function onTemplateSelect() {
     const pwdInput = document.getElementById('passwords');
     if (!sel || !pwdInput) return;
     const chosen = currentTemplates.find(t => t.name === sel.value);
+    setText(document.getElementById('editTemplatesBtn'), (chosen || currentTemplates[0])?.passwords.length > 0 ? 'Edit' : 'Add Password');
     if (chosen) {
         pwdInput.value = chosen.passwords.join(', ');
     } else if (currentTemplates.length > 0) {
@@ -114,7 +115,19 @@ function onTemplateSelect() {
     }
 }
 
+function noPasswordsSaved() {
+    return currentTemplates.every(template => template.passwords.length === 0);
+}
+
 function openTemplateModal() {
+    renderTemplateList();
+    document.getElementById('templateModal').style.display = 'flex';
+    // A template without passwords cannot be used, so the form is ready to fill it.
+    const selected = currentTemplates.find(template => template.name === document.getElementById('passwordTemplateSelect').value);
+    if (selected && selected.passwords.length === 0) editTemplate(selected.name);
+}
+
+function renderTemplateList() {
     const list = document.getElementById('templateList');
     if (!list) return;
     list.innerHTML = '';
@@ -129,7 +142,12 @@ function openTemplateModal() {
         nameSpan.className = 'template-item-name';
         nameSpan.textContent = template.name;
 
+        const countSpan = document.createElement('span');
+        countSpan.className = 'template-item-count';
+        setText(countSpan, template.passwords.length > 0 ? `Passwords: ${template.passwords.length}` : 'No password yet');
+
         info.appendChild(nameSpan);
+        info.appendChild(countSpan);
 
         const actions = document.createElement('div');
         actions.style.display = 'flex';
@@ -161,7 +179,6 @@ function openTemplateModal() {
     if (eyeBtn) {
         eyeBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
     }
-    document.getElementById('templateModal').style.display = 'flex';
 }
 
 function closeTemplateModal() {
@@ -222,10 +239,26 @@ function cancelTemplateEdit() {
 
 async function saveOrUpdateTemplate() {
     const name = document.getElementById('newTemplateName').value.trim();
-    const pwRaw = document.getElementById('newTemplatePasswords').value.trim();
-    if (!name || !pwRaw) return;
-    const passwords = pwRaw.split(',').map(p => p.trim()).filter(Boolean);
-    if (passwords.length === 0) return;
+    const passwords = document.getElementById('newTemplatePasswords').value.split(',').map(p => p.trim()).filter(Boolean);
+    if (!name) {
+        alert(t('Enter a name for the template first.'));
+        document.getElementById('newTemplateName').focus();
+        return;
+    }
+    if (passwords.length === 0) {
+        alert(t('Enter at least one device password first.'));
+        document.getElementById('newTemplatePasswords').focus();
+        return;
+    }
+    const sameName = currentTemplates.find(t => t.name === name);
+    if (sameName && name !== editingTemplateName && sameName.passwords.length > 0) {
+        alert(t(`A template named "${name}" already exists. Use another name, or click Edit next to it.`));
+        document.getElementById('newTemplateName').focus();
+        return;
+    }
+    const isFirst = noPasswordsSaved();
+    // A template that was still empty is replaced by the one that takes its name.
+    if (sameName && name !== editingTemplateName) currentTemplates = currentTemplates.filter(t => t !== sameName);
 
     if (editingTemplateName) {
         const idx = currentTemplates.findIndex(t => t.name === editingTemplateName);
@@ -236,20 +269,17 @@ async function saveOrUpdateTemplate() {
         }
         cancelTemplateEdit();
     } else {
-        const existing = currentTemplates.find(t => t.name === name);
-        if (existing) {
-            existing.passwords = passwords;
-        } else {
-            currentTemplates.push({ name, passwords });
-        }
+        currentTemplates.push({ name, passwords });
         document.getElementById('newTemplateName').value = '';
         document.getElementById('newTemplatePasswords').value = '';
         document.getElementById('templateModal').removeAttribute('data-unsaved');
     }
 
-    await saveTemplates();
-    openTemplateModal();
+    // The selection is stored too, so it must change before saving.
     renderTemplateSelect(name);
+    await saveTemplates();
+    if (isFirst) closeTemplateModal();
+    else renderTemplateList();
 }
 
 async function addNewTemplate() {
@@ -264,10 +294,10 @@ async function deleteTemplate(name) {
         cancelTemplateEdit();
     }
     currentTemplates = currentTemplates.filter(t => t.name !== name);
+    const selected = document.getElementById('passwordTemplateSelect').value;
+    renderTemplateSelect(selected);
     await saveTemplates();
-    openTemplateModal();
-    const nextActive = currentTemplates.length > 0 ? currentTemplates[0].name : '';
-    renderTemplateSelect(nextActive);
+    renderTemplateList();
 }
 
 async function saveTemplates() {

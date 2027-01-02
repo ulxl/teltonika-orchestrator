@@ -257,7 +257,7 @@ fn seal_file(path: &Path) -> std::io::Result<()> {
     write_atomic(path, &serde_json::to_vec_pretty(&cfg.sealed()?)?)
 }
 
-const LOCKED_NOTICE: &str = "Some saved passwords were encrypted by another Windows account or computer, so they cannot be used here. Enter them again under Password Template > Manage.";
+const LOCKED_NOTICE: &str = "Some saved passwords were encrypted by another Windows account or computer, so they cannot be used here. Enter them again under Password Template.";
 
 fn open_with_notice(cfg: AppConfig, notice: String) -> (Option<AppConfig>, String) {
     let (cfg, locked) = cfg.opened();

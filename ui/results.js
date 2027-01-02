@@ -219,8 +219,8 @@ function applyResultPayload(raw) {
                 tr.appendChild(tdSsid);
 
                 const tdAction = document.createElement('td');
-                tdAction.style.display = 'flex';
-                tdAction.style.gap = '6px';
+                const btnGroup = document.createElement('div');
+                btnGroup.className = 'row-actions';
                 if (isSuccess && details[0] && details[0] !== '-' && details[0] !== 'None') {
                     const btnMac = document.createElement('button');
                     btnMac.className = 'btn btn-secondary btn-sm';
@@ -228,7 +228,7 @@ function applyResultPayload(raw) {
                     btnMac.onclick = function() {
                         copyMac(this, details[0]);
                     };
-                    tdAction.appendChild(btnMac);
+                    btnGroup.appendChild(btnMac);
                 }
                 if (isSuccess && ssidPairs.length > 0) {
                     const btn = document.createElement('button');
@@ -237,11 +237,10 @@ function applyResultPayload(raw) {
                     btn.onclick = function() {
                         copySsids(this, ...ssidPairs);
                     };
-                    tdAction.appendChild(btn);
+                    btnGroup.appendChild(btn);
                 }
-                if (tdAction.children.length === 0) {
-                    tdAction.innerText = '-';
-                }
+                if (btnGroup.children.length > 0) tdAction.appendChild(btnGroup);
+                else tdAction.innerText = '-';
                 tr.appendChild(tdAction);
             } else if (action === 'add_mac') {
                 const tdMac = document.createElement('td');
@@ -262,7 +261,10 @@ function applyResultPayload(raw) {
                     btnMac.onclick = function() {
                         copyMac(this, details[0]);
                     };
-                    tdAction.appendChild(btnMac);
+                    const btnGroup = document.createElement('div');
+                    btnGroup.className = 'row-actions';
+                    btnGroup.appendChild(btnMac);
+                    tdAction.appendChild(btnGroup);
                 } else {
                     tdAction.innerText = '-';
                 }
@@ -325,18 +327,12 @@ function applyResultPayload(raw) {
                 tr.appendChild(tdSinr);
 
                 const tdAction = document.createElement('td');
-                tdAction.style.whiteSpace = 'nowrap';
                 const btnGroup = document.createElement('div');
-                btnGroup.style.display = 'inline-flex';
-                btnGroup.style.gap = '6px';
-                btnGroup.style.alignItems = 'center';
+                btnGroup.className = 'row-actions';
 
                 const btnRetry = document.createElement('button');
                 btnRetry.type = 'button';
                 btnRetry.className = 'btn btn-secondary btn-sm';
-                btnRetry.style.padding = '3px 8px';
-                btnRetry.style.fontSize = 'var(--font-size-xs)';
-                btnRetry.style.lineHeight = '1';
                 setAttr(btnRetry, 'title', 'Retry extraction for ' + ip);
                 btnRetry.innerHTML = '<svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 3px;"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>Retry';
                 btnRetry.onclick = function() {
@@ -346,9 +342,6 @@ function applyResultPayload(raw) {
                 const btnReboot = document.createElement('button');
                 btnReboot.type = 'button';
                 btnReboot.className = 'btn btn-danger btn-sm';
-                btnReboot.style.padding = '3px 8px';
-                btnReboot.style.fontSize = 'var(--font-size-xs)';
-                btnReboot.style.lineHeight = '1';
                 setAttr(btnReboot, 'title', 'Reboot device ' + ip);
                 btnReboot.innerHTML = '<svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 3px;"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>Reboot';
                 btnReboot.onclick = function() {
@@ -405,7 +398,10 @@ function applyResultPayload(raw) {
                     btn.onclick = function() {
                         copySsids(this, ...ssidPairs);
                     };
-                    tdAction.appendChild(btn);
+                    const btnGroup = document.createElement('div');
+                    btnGroup.className = 'row-actions';
+                    btnGroup.appendChild(btn);
+                    tdAction.appendChild(btnGroup);
                 } else {
                     tdAction.innerText = '-';
                 }
@@ -499,6 +495,7 @@ function applyResultPayload(raw) {
             tr.style.display = isSuccess ? 'none' : '';
         }
     }
+    scheduleActionColumnFit();
     return ip;
 }
 

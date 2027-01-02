@@ -170,6 +170,7 @@ function changeDefaultTheme(mode, persist = true) {
 
 function changeLanguage(language, persist = true) {
     setLanguage(language);
+    fitActionColumn();
     document.getElementById('settingsLanguageSelect').value = currentLanguage;
     try {
         localStorage.setItem('teltonika_language', currentLanguage);
@@ -184,6 +185,7 @@ function changeLanguage(language, persist = true) {
 function changeFontFamily(familyKey, persist = true) {
     document.body.classList.remove('font-family-geist', 'font-family-inter', 'font-family-jakarta', 'font-family-system');
     document.body.classList.add(`font-family-${familyKey}`);
+    fitActionColumn();
     const ffSelect = document.getElementById('settingsFontFamilySelect');
     if (ffSelect) ffSelect.value = familyKey;
     try {
@@ -197,6 +199,7 @@ function changeFontFamily(familyKey, persist = true) {
 function changeFontSize(sizeKey, persist = true) {
     document.body.classList.remove('font-compact', 'font-normal', 'font-large');
     document.body.classList.add(`font-${sizeKey}`);
+    fitActionColumn();
     document.body.style.zoom = '';
     const fsSelect = document.getElementById('settingsFontSizeSelect');
     if (fsSelect) fsSelect.value = sizeKey;
@@ -279,6 +282,21 @@ function showBundlePorts() {
     const list = bundlePorts.map(b => b.port).join(', ');
     setText(document.querySelector('#action option[value="reconnect_rms_bundle"]'), `Reconnect RMS (Bundle: ${list})`);
     setText(document.querySelector('#action option[value="bundle_check"]'), `Check Info (Bundle: ${list})`);
+    showExamplePortsHint();
+}
+
+/** New workspaces start with example ports, which no real device answers on. */
+function showExamplePortsHint() {
+    const isExample = bundlePorts.every(b => [1001, 1002, 1003].includes(b.port));
+    document.getElementById('examplePortsHint').style.display = isBundleAction() && isExample ? 'flex' : 'none';
+}
+
+function editBundlePorts() {
+    openSettingsModal();
+    const input = document.getElementById('settingsBundlePorts');
+    input.scrollIntoView({ block: 'center' });
+    input.focus();
+    input.select();
 }
 
 function changeBundlePorts(input) {
@@ -456,7 +474,7 @@ async function submitFirstRunSetup() {
         if (res.ok) {
             document.getElementById('firstRunModal').style.display = 'none';
             await loadTemplates();
-            if (currentTemplates.every(t => t.passwords.length === 0)) openTemplateModal();
+            if (noPasswordsSaved()) openTemplateModal();
         } else {
             alert(t('Setup failed. ' + await readError(res)));
         }

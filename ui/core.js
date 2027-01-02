@@ -42,6 +42,7 @@ function setFileLabel(id, file, size) {
 const UI_ACTIONS = {
     toggleTheme: () => toggleTheme(),
     openSettingsModal: () => openSettingsModal(),
+    editBundlePorts: () => editBundlePorts(),
     closeSettingsModal: () => closeSettingsModal(),
     saveSettingsModal: () => saveSettingsModal(),
     switchCategory: (el, arg) => switchCategory(arg),
@@ -255,6 +256,7 @@ function onActionChange() {
     if (backupDropzone) backupDropzone.style.display = isRestore ? 'block' : 'none';
     document.getElementById('macGroup').style.display = isMac ? 'flex' : 'none';
     document.getElementById('portGroup').style.display = isBundle ? 'none' : 'flex';
+    showExamplePortsHint();
 
     const stdGroup = document.getElementById('standardPasswordGroup');
     if (stdGroup) {
@@ -311,7 +313,46 @@ function onActionChange() {
     const tableEl = document.getElementById('resultsTable') || (headerEl ? headerEl.closest('table') : null);
     if (tableEl) tableEl.style.width = '100%';
     initTableResizing();
+    fitActionColumn();
     updateIpStats();
+}
+
+// The width the Action column needs so that none of its buttons is cut off.
+function actionColumnWidth(columns) {
+    let width = 0;
+    document.querySelectorAll('#resultsBody .row-actions').forEach(group => {
+        const cell = group.parentElement;
+        if (cell.parentElement.cells.length !== columns || group.offsetWidth === 0) return;
+        const style = getComputedStyle(cell);
+        width = Math.max(width, Math.ceil(group.getBoundingClientRect().width + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)) + 1);
+    });
+    return width;
+}
+
+// Widens the Action column when its buttons do not fit: the text can be longer
+// in another language, the font larger, or a saved width too small.
+function fitActionColumn() {
+    const ths = document.querySelectorAll('#resultsHeader th');
+    const table = document.getElementById('resultsTable');
+    if (!table || ths.length === 0) return;
+    const last = ths[ths.length - 1];
+    const missing = actionColumnWidth(ths.length) - last.getBoundingClientRect().width;
+    if (missing <= 0) return;
+    last.style.width = Math.ceil(last.getBoundingClientRect().width + missing) + 'px';
+    if (table.style.width.endsWith('px')) {
+        table.style.width = Math.ceil(table.getBoundingClientRect().width + missing) + 'px';
+    }
+}
+
+// Results can arrive many at a time, so the column is measured once per frame.
+let actionFitPending = false;
+function scheduleActionColumnFit() {
+    if (actionFitPending) return;
+    actionFitPending = true;
+    requestAnimationFrame(() => {
+        actionFitPending = false;
+        fitActionColumn();
+    });
 }
 
 function initTableResizing() {
@@ -416,6 +457,7 @@ function initTableResizing() {
             const startColWidth = initialWidths[idx];
             const lastIdx = ths.length - 1;
             const startLastWidth = initialWidths[lastIdx];
+            const minLastWidth = Math.max(20, actionColumnWidth(ths.length));
             const sumOthers = initialTableWidth - startLastWidth - startColWidth;
 
             resizer.classList.add('resizing');
@@ -429,15 +471,11 @@ function initTableResizing() {
 
                 th.style.width = newColWidth + 'px';
 
-                const newTableWidth = initialTableWidth + delta;
-                if (newTableWidth >= containerW) {
-                    table.style.width = newTableWidth + 'px';
-                    ths[lastIdx].style.width = startLastWidth + 'px';
-                } else {
-                    table.style.width = '100%';
-                    const lastColWidth = Math.max(20, containerW - sumOthers - newColWidth);
-                    ths[lastIdx].style.width = lastColWidth + 'px';
-                }
+                const freeWidth = containerW - sumOthers - newColWidth;
+                const lastColWidth = Math.max(minLastWidth, initialTableWidth + delta >= containerW ? startLastWidth : freeWidth);
+                const newTableWidth = sumOthers + newColWidth + lastColWidth;
+                table.style.width = newTableWidth > containerW ? newTableWidth + 'px' : '100%';
+                ths[lastIdx].style.width = lastColWidth + 'px';
             }
 
             function onMouseUp() {
@@ -480,4 +518,5 @@ function switchOutputTab(tab) {
     document.getElementById('logsContainer').style.display = tab === 'logs' ? 'block' : 'none';
     const toolbar = document.getElementById('consoleToolbar');
     if (toolbar) toolbar.style.display = tab === 'logs' ? 'flex' : 'none';
+    if (tab === 'results') fitActionColumn();
 }

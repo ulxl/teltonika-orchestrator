@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Teltonika Orchestrator v1.11.0</title>
+    <title>Teltonika Orchestrator v1.11.1</title>
     <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
             <div class="header-title-group">
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <div class="header-brand">Teltonika <span class="accent-serif">Orchestrator</span></div>
-                    <span class="version-badge">v1.11.0</span>
+                    <span class="version-badge">v1.11.1</span>
                 </div>
             </div>
             <div class="header-actions">
@@ -74,6 +74,10 @@
                         <option value="add_mac" class="opt-ap" style="display:none;">Add MAC to Whitelist</option>
                         <option value="extract_data_ap" class="opt-ap" style="display:none;">Extract Access Point Data</option>
                     </select>
+                    <div class="example-ports-hint" id="examplePortsHint" style="display: none;">
+                        <span>These are example ports. Replace them with the ports of your devices.</span>
+                        <button type="button" class="btn-link" data-click="editBundlePorts">Change Ports</button>
+                    </div>
                 </div>
 
                 <div class="form-group">
@@ -90,7 +94,7 @@
                 <div class="form-group">
                     <div class="form-label-row">
                         <label>Password Template</label>
-                        <button type="button" class="btn-link" data-click="openTemplateModal">Manage</button>
+                        <button type="button" class="btn-link" id="editTemplatesBtn" data-click="openTemplateModal">Edit</button>
                     </div>
                     <select id="passwordTemplateSelect" data-change="templateSelected"></select>
                     <input type="hidden" id="passwords">
@@ -139,7 +143,7 @@
                         <input type="number" id="port" value="443" min="1" max="65535">
                     </div>
                     <div class="form-group worker-group">
-                        <label>Workers</label>
+                        <label title="How many devices are handled at the same time">Workers</label>
                         <input type="number" id="workers" value="5" min="1" max="50">
                     </div>
                 </div>
@@ -232,20 +236,27 @@
     <div class="modal-overlay" id="templateModal" data-dismiss="closeTemplateModal">
         <div class="modal">
             <div class="modal-title">
-                <span>Manage Password Templates</span>
+                <span>Password Templates</span>
             </div>
             <div class="template-list" id="templateList"></div>
             <div style="border-top: 1px solid var(--border-color); padding-top: 14px; display: flex; flex-direction: column; gap: 8px;">
-                <label id="templateFormTitle">Add New Template</label>
-                <div class="flex-row" style="align-items: center;">
-                    <input type="text" id="newTemplateName" placeholder="Template Name (e.g. Lab)" style="flex: 1;" data-keydown="saveTemplateOnEnter">
-                    <div class="password-toggle-wrapper" style="flex: 2;">
-                        <input type="password" id="newTemplatePasswords" placeholder="Passwords (comma separated)" style="font-family: var(--font-mono); font-size: var(--font-size-sm);" data-keydown="saveTemplateOnEnter">
+                <div class="schedule-form-title" id="templateFormTitle">Add New Template</div>
+                <div class="flex-row">
+                    <div class="field">
+                        <label for="newTemplateName">Name</label>
+                        <input type="text" id="newTemplateName" placeholder="e.g. Lab" data-keydown="saveTemplateOnEnter">
+                    </div>
+                    <div class="field wide">
+                    <label for="newTemplatePasswords">Device passwords</label>
+                    <div class="password-toggle-wrapper">
+                        <input type="password" id="newTemplatePasswords" placeholder="e.g. password1, password2" style="font-family: var(--font-mono); font-size: var(--font-size-sm);" data-keydown="saveTemplateOnEnter">
                         <button type="button" class="password-toggle-btn" id="toggleNewTemplatePasswordsBtn" data-click="togglePasswordVisibility" data-arg="newTemplatePasswords" title="Toggle visibility">
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                         </button>
                     </div>
+                    </div>
                 </div>
+                <div class="schedule-hint">The passwords used to sign in to your devices. Separate several with commas, and each one is tried until one works.</div>
             </div>
             <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; border-top: 1px solid var(--border-color); padding-top: 14px;">
                 <button type="button" id="cancelEditTemplateBtn" class="btn btn-secondary btn-sm" style="display: none;" data-click="cancelTemplateEdit">Cancel Edit</button>
@@ -444,7 +455,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center;">
                         <div style="display: flex; align-items: center; gap: 8px;">
                             <span style="font-weight: 600; font-size: var(--font-size-base); color: var(--text-primary);">Teltonika Orchestrator</span>
-                            <span class="version-badge" id="appVersionBadge">v1.11.0</span>
+                            <span class="version-badge" id="appVersionBadge">v1.11.1</span>
                         </div>
                         <button type="button" class="btn btn-secondary btn-sm" id="btnCheckUpdate" data-click="checkForAppUpdate" style="font-size: var(--font-size-xs); padding: 2px 10px; height: 26px;">Check for Updates</button>
                     </div>

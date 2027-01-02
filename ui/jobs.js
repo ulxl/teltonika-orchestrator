@@ -60,6 +60,11 @@ async function executeSequence(ipsToRun = null) {
             return;
         }
     }
+    if (action !== 'standardize' && !document.getElementById('passwords').value && currentStandardPasswords.length === 0) {
+        alert(t('No password is set. Add your device passwords under Password Template.'));
+        openTemplateModal();
+        return;
+    }
     const fileInput = document.getElementById('firmwareFileInput');
     if (action === 'update_firmware' && (!fileInput.files || !fileInput.files[0])) {
         alert(t('Please select a firmware (.bin) file first.'));

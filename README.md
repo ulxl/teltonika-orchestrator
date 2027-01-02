@@ -17,7 +17,7 @@ A Windows desktop app that manages many Teltonika routers and access points (RUT
 
 1. Download `teltonika-orchestrator.exe` from the [latest release](https://github.com/ulxl/teltonika-orchestrator/releases/latest).
 2. Run it. There is nothing to install. It needs Microsoft Edge WebView2, which Windows 11 and most Windows 10 computers already have.
-3. Choose a workspace folder and add your device passwords under **Password Template > Manage**.
+3. Choose a workspace folder and add your device passwords under **Password Template**.
 
 Windows may warn about an unknown publisher, because the app has no paid code signing certificate. Try actions that change devices on one device first.
 
@@ -49,6 +49,7 @@ Later versions are installed from **Settings > Check for Updates**.
 - **Calmer look**: softer colors in both themes, consistent text sizes and fewer bold capitals.
 - **More room for results**: the summary is one compact row above the table.
 - **Labels for schedules**: every field of the schedule form now says what it is for.
+- **Easier password setup**: a new workspace opens a form that is ready for your device passwords.
 
 See the [changelog](CHANGELOG.md) for all versions.
 

@@ -622,6 +622,12 @@ textarea {
     width: 100%;
 }
 
+/* WebView2 adds its own eye icon to password fields, next to ours. */
+input::-ms-reveal,
+input::-ms-clear {
+    display: none;
+}
+
 .password-toggle-wrapper input {
     width: 100%;
     padding-right: 36px;
@@ -827,6 +833,21 @@ button:focus, .btn:focus, .tab-btn:focus, .theme-toggle-btn:focus {
     overflow: hidden;
     text-overflow: ellipsis;
     box-sizing: border-box;
+}
+
+/* Buttons in a result row: small enough to keep every row the same height. */
+.row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: max-content;
+    vertical-align: middle;
+}
+
+.row-actions .btn {
+    padding: 3px 8px;
+    font-size: var(--font-size-xs);
+    line-height: 1;
 }
 
 .results-table th {
@@ -1054,6 +1075,23 @@ button:focus, .btn:focus, .tab-btn:focus, .theme-toggle-btn:focus {
     font-size: var(--font-size-base);
     font-weight: 600;
     color: var(--text-primary);
+}
+
+.example-ports-hint {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    margin-top: 4px;
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary);
+}
+
+.example-ports-hint .btn-link { flex-shrink: 0; }
+
+.template-item-count {
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary);
 }
 
 .template-item-pwds {

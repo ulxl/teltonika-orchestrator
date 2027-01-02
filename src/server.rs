@@ -231,7 +231,7 @@ async fn store_upload(field: axum::extract::multipart::Field<'_>, name: &str) ->
     JobFile::create(name, &bytes).map(Some).map_err(|e| error(500, &format!("Cannot store the uploaded file: {}", e)))
 }
 
-const NO_PASSWORD: &str = "No password is set. Add your device passwords under Password Template > Manage.";
+const NO_PASSWORD: &str = "No password is set. Add your device passwords under Password Template.";
 
 async fn start_job(
     State(state): State<AppState>,
