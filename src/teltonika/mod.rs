@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn test_device_record_json_with_pipe() {
         let rec = DeviceRecord {
-            ip: "10.0.0.1:6443".to_string(),
+            ip: "10.0.0.1:1001".to_string(),
             status: "Success".to_string(),
             details: vec!["None".to_string(), "SSID|With|Pipe".to_string(), "Pass|123".to_string()],
         };

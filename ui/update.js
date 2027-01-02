@@ -70,7 +70,9 @@ async function checkForAppUpdate(silent = false) {
         }
 
         const data = await res.json();
+        document.getElementById('updateNoticeBtn').style.display = data.update_available ? 'inline-flex' : 'none';
         if (data.update_available) {
+            setText(document.getElementById('updateNoticeText'), 'New version: ' + data.latest_version);
             if (banner) {
                 banner.style.display = 'flex';
                 banner.style.background = 'rgba(59, 130, 246, 0.08)';
@@ -133,6 +135,12 @@ async function checkForAppUpdate(silent = false) {
             setText(btn, 'Check for Updates');
         }
     }
+}
+
+/** Shows the release notes and the update button. Nothing is installed before the user clicks it. */
+function showAppUpdate() {
+    openSettingsModal();
+    document.getElementById('updateStatusBanner').scrollIntoView({ block: 'center' });
 }
 
 function setUpdateRunning(running) {

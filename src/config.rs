@@ -92,7 +92,7 @@ fn default_port_443() -> u16 {
 }
 
 fn default_bundle_ports() -> Vec<BundlePort> {
-    [(6443, "AP"), (8443, "Modem"), (9443, "Backup")].map(|(port, name)| BundlePort { port, name: name.to_string() }).to_vec()
+    [(1001, "AP"), (1002, "Modem"), (1003, "Backup")].map(|(port, name)| BundlePort { port, name: name.to_string() }).to_vec()
 }
 
 impl AppConfig {
@@ -550,7 +550,7 @@ mod tests {
     fn older_settings_files_still_load() {
         let cfg: AppConfig = serde_json::from_str(r#"{"active_template":"Default","templates":[]}"#).unwrap();
         assert!(cfg.standard_passwords.is_empty(), "no password may be built in");
-        assert_eq!(cfg.bundle_ports.iter().map(|b| b.port).collect::<Vec<_>>(), [6443, 8443, 9443]);
+        assert_eq!(cfg.bundle_ports.iter().map(|b| b.port).collect::<Vec<_>>(), [1001, 1002, 1003]);
         assert_eq!(cfg.language, "en", "the app stays English until the user changes it");
         assert_eq!(cfg.keep_results, 0, "nothing is deleted until the user asks for it");
         cfg.check().unwrap();

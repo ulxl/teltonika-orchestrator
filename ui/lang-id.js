@@ -284,7 +284,7 @@ const INDONESIAN = {
     'High-Performance Native Automation Engine built with Rust, Tokio, Axum & Wry.': 'Dibuat dengan Rust, Tokio, Axum & Wry.',
     'Settings saved successfully': 'Pengaturan tersimpan',
     'Save Settings': 'Simpan',
-    '"{0}" is not valid. Use port=name, for example 8443=Modem.': '"{0}" tidak valid. Gunakan format port=nama, misal 8443=Modem.',
+    '"{0}" is not valid. Use port=name, for example 1002=Modem.': '"{0}" tidak valid. Gunakan format port=nama, misal 1002=Modem.',
     'Port {0} is listed twice.': 'Port {0} tercantum dua kali.',
     'Enter at least one port.': 'Masukkan minimal satu port.',
     'Bundle ports were not changed. {0:t}': 'Port bundle tidak diubah. {0}',
@@ -320,6 +320,8 @@ const INDONESIAN = {
     'Workspace directory cannot be empty': 'Folder workspace tidak boleh kosong',
 
     // App updates
+    'New version: {0}': 'Versi baru: {0}',
+    'See what is new and update': 'Lihat perubahannya dan update',
     'Check for Updates': 'Cek Update',
     'Checking...': 'Memeriksa...',
     'New version available!': 'Versi baru tersedia!',

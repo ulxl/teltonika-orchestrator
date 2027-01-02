@@ -260,13 +260,13 @@ function formatBundlePorts(ports) {
     return ports.map(b => `${b.port}=${b.name}`).join(', ');
 }
 
-/** Reads "6443=AP, 8443=Modem". Throws an error that names the wrong entry. */
+/** Reads "1001=AP, 1002=Modem". Throws an error that names the wrong entry. */
 function parseBundlePorts(text) {
     const ports = [];
     for (const entry of text.split(',').map(e => e.trim()).filter(Boolean)) {
         const match = entry.match(/^(\d+)\s*=\s*(.+)$/);
         const port = match ? Number(match[1]) : 0;
-        if (port < 1 || port > 65535) throw new Error(`"${entry}" is not valid. Use port=name, for example 8443=Modem.`);
+        if (port < 1 || port > 65535) throw new Error(`"${entry}" is not valid. Use port=name, for example 1002=Modem.`);
         if (ports.some(b => b.port === port)) throw new Error(`Port ${port} is listed twice.`);
         ports.push({ port, name: match[2].trim() });
     }

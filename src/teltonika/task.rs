@@ -63,7 +63,7 @@ pub(super) async fn run_device_task(
     let configured_port = params.port.trim();
     let port_num = match explicit_port {
         Some(p) => p,
-        None if is_ap && configured_port.is_empty() => 6443,
+        None if is_ap && configured_port.is_empty() => 443,
         None => match configured_port.parse::<u16>() {
             Ok(p) if p > 0 => p,
             _ => {

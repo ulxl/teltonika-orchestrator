@@ -280,6 +280,11 @@ body.dark-mode .thumb-icon-moon {
     border-color: var(--border-focus);
 }
 
+.header-btn.update-notice {
+    color: var(--accent-primary);
+    border-color: var(--accent-primary);
+}
+
 .status-pill {
     display: inline-flex;
     align-items: center;

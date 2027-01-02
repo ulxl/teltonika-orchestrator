@@ -1,4 +1,4 @@
-New in v1.10.1
+New in v1.10.2
 
-- Easier to close: Settings, Password Templates, Schedules, History and the reboot question now also close with Esc or a click outside the box. The Close button stays. If a template or schedule is not saved yet, the app asks first.
-- Bundle check first: Check Info (Bundle) is now the preselected action in the General tab.
+- Update notice: when a new version is available, a button appears at the top after the app starts. It opens the release notes, and nothing is installed before you click the update button.
+- Example bundle ports: new workspaces start with the example ports 1001, 1002 and 1003. Enter the forwarded ports of your own devices in Settings. Ports that are already saved stay as they are.

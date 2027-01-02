@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.10.2
+
+- **Update notice**: when a new version is available, a button appears at the top after the app starts. It opens the release notes, and nothing is installed before you click the update button.
+- **Example bundle ports**: new workspaces start with the example ports 1001, 1002 and 1003. Enter the forwarded ports of your own devices in Settings. Ports that are already saved stay as they are.
+
 ## v1.10.1
 
 - **Easier to close**: Settings, Password Templates, Schedules, History and the reboot question now also close with Esc or a click outside the box. The Close button stays. If a template or schedule is not saved yet, the app asks first.
@@ -59,7 +64,7 @@ Schedules run only while the app is open and the computer is awake. They are sto
 - **No built-in password**: new installations start without default passwords. Existing settings are kept. Standardizing to the old public default asks for confirmation.
 - **Clearer failures**: network problems, wrong passwords and unsupported logins are reported separately, and a device that does not answer no longer uses up every password.
 - **Checked device list**: invalid addresses stop the start and are named, and repeated devices run once.
-- **Custom bundle ports**: set the ports and names of the bundle actions in Settings, for example 8443=Modem.
+- **Custom bundle ports**: set the ports and names of the bundle actions in Settings, for example 1002=Modem.
 - **Works offline**: fonts are part of the app, so nothing is loaded from the internet to show the window.
 - **Updated SSH and Excel libraries**: replaces versions with known vulnerabilities.
 

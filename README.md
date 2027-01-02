@@ -46,6 +46,7 @@ Later versions are installed from **Settings > Check for Updates**.
 
 ## What's New in v1.10
 
+- **Update notice** (v1.10.2): a button at the top shows when a new version is available. Nothing is installed before you click the update button.
 - **Easier to close** (v1.10.1): dialogs also close with Esc or a click outside the box.
 - **Bundle check first** (v1.10.1): it is now the preselected action in the General tab.
 - **Firmware updates without SSH**: everything now works through the web interface, so only the HTTPS port is needed.
@@ -78,7 +79,7 @@ The default workspace is `%USERPROFILE%/Documents/teltonika-orchestrator`.
 - `config/schedules.json`: schedules
 - `results/`: Excel reports and backups
 
-Default ports are 443 for routers and access points, and 6443, 8443 and 9443 for bundles. All can be changed in Settings.
+The default port is 443 for routers and access points. The bundle ports 1001, 1002 and 1003 are only examples: enter the forwarded ports of your own devices in Settings.
 
 ### Project structure
 

@@ -94,6 +94,7 @@ const UI_ACTIONS = {
     changeWorkspaceDir: (el) => changeWorkspaceDir(el.value),
     browseFolderFor: (el, arg) => browseFolderFor(arg),
     checkForAppUpdate: () => checkForAppUpdate(false),
+    showAppUpdate: () => showAppUpdate(),
     installAppUpdate: () => installAppUpdate(),
     cancelAppUpdate: () => cancelAppUpdate(),
     openExternalUrl: (el, arg, event) => openExternalUrl(event, arg),
@@ -147,7 +148,7 @@ let configLoaded = false;
 const deviceInfo = new Map();
 
 let currentStandardPasswords = [];
-let bundlePorts = [{ port: 6443, name: 'AP' }, { port: 8443, name: 'Modem' }, { port: 9443, name: 'Backup' }];
+let bundlePorts = [{ port: 1001, name: 'AP' }, { port: 1002, name: 'Modem' }, { port: 1003, name: 'Backup' }];
 
 /** Defaults of versions before 1.6.0. They can be read by anyone on GitHub. */
 const PUBLISHED_PASSWORDS = ['qwerty123', 'qwerty123!'];
